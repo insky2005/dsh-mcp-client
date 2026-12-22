@@ -9,10 +9,16 @@
  * v0.2 adds resource access on the same connection (`resources/list`,
  * `resources/templates/list`, `resources/read`), exposed through the shared
  * `@deepseek-ai/dsh-mcp-resources` tools.
+ *
+ * v0.3 adds prompt listing and retrieval for the `/mcp-prompt` command. Prompts
+ * are conversation templates, not model tools, and are never registered on
+ * `ctx.tools`.
  */
 import {
   Client,
   StreamableHTTPClientTransport,
+  type GetPromptResult,
+  type ListPromptsResult,
   type Tool,
   type Transport,
 } from '@modelcontextprotocol/client'
@@ -127,36 +133,47 @@ export class McpConnection {
   }
 
   /**
-   * Forward one `tools/call`, combining the caller's cancellation with a
-   * per-call timeout. Errors always name the server and upstream tool.
+   * Shared cancellation, timeout, connection-state and error-context wrapper
+   * for every MCP request made over this connection.
    */
-  async callTool(rawName: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
+  private async runRequest<T>(
+    signal: AbortSignal,
+    description: string,
+    run: (options: { signal: AbortSignal; timeout: number }) => Promise<T>,
+  ): Promise<T> {
     if (this.currentStatus.state !== 'connected') {
       const detail = this.currentStatus.state === 'failed' ? this.currentStatus.error : 'server is not connected'
-      throw new Error(`mcp-client(${this.name}): tool "${rawName}" cannot run: ${detail}`)
+      throw new Error(`mcp-client(${this.name}): ${description} cannot run: ${detail}`)
     }
     if (signal.aborted) {
-      throw new Error(`mcp-client(${this.name}): tool "${rawName}" was cancelled`, { cause: signal.reason })
+      throw new Error(`mcp-client(${this.name}): ${description} was cancelled`, { cause: signal.reason })
     }
 
     const timeoutMs = this.config.toolCallTimeoutMs
     const timeoutSignal = AbortSignal.timeout(timeoutMs)
     const combined = AbortSignal.any([signal, timeoutSignal])
+    const options = { signal: combined, timeout: timeoutMs }
 
     try {
-      return await this.client.callTool(
-        { name: rawName, arguments: args },
-        { signal: combined, timeout: timeoutMs },
-      )
+      return await run(options)
     } catch (error) {
       if (signal.aborted) {
-        throw new Error(`mcp-client(${this.name}): tool "${rawName}" was cancelled`, { cause: signal.reason })
+        throw new Error(`mcp-client(${this.name}): ${description} was cancelled`, { cause: signal.reason })
       }
       if (timeoutSignal.aborted) {
-        throw new Error(`mcp-client(${this.name}): tool "${rawName}" timed out after ${timeoutMs} ms`, { cause: error })
+        throw new Error(`mcp-client(${this.name}): ${description} timed out after ${timeoutMs} ms`, { cause: error })
       }
-      throw new Error(`mcp-client(${this.name}): tool "${rawName}" failed: ${describeError(error)}`, { cause: error })
+      throw new Error(`mcp-client(${this.name}): ${description} failed: ${describeError(error)}`, { cause: error })
     }
+  }
+
+  /**
+   * Forward one `tools/call`, combining the caller's cancellation with a
+   * per-call timeout. Errors always name the server and upstream tool.
+   */
+  async callTool(rawName: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
+    return await this.runRequest(signal, `tool "${rawName}"`, options =>
+      this.client.callTool({ name: rawName, arguments: args }, options))
   }
 
   /**
@@ -169,21 +186,8 @@ export class McpConnection {
       ? `resource request "${request.method}" for ${JSON.stringify(request.uri)}`
       : `resource request "${request.method}"`
 
-    if (this.currentStatus.state !== 'connected') {
-      const detail = this.currentStatus.state === 'failed' ? this.currentStatus.error : 'server is not connected'
-      throw new Error(`mcp-client(${this.name}): ${label} cannot run: ${detail}`)
-    }
-    if (signal.aborted) {
-      throw new Error(`mcp-client(${this.name}): ${label} was cancelled`, { cause: signal.reason })
-    }
-
-    const timeoutMs = this.config.toolCallTimeoutMs
-    const timeoutSignal = AbortSignal.timeout(timeoutMs)
-    const combined = AbortSignal.any([signal, timeoutSignal])
-    const options = { signal: combined, timeout: timeoutMs }
-    const listable = this.client.getServerCapabilities()?.resources !== undefined
-
-    try {
+    return await this.runRequest(signal, label, async (options) => {
+      const listable = this.client.getServerCapabilities()?.resources !== undefined
       switch (request.method) {
         case 'resources/list':
           return (listable
@@ -206,15 +210,28 @@ export class McpConnection {
           throw new Error(`mcp-client(${this.name}): unsupported ${JSON.stringify(unsupported)}`)
         }
       }
-    } catch (error) {
-      if (signal.aborted) {
-        throw new Error(`mcp-client(${this.name}): ${label} was cancelled`, { cause: signal.reason })
-      }
-      if (timeoutSignal.aborted) {
-        throw new Error(`mcp-client(${this.name}): ${label} timed out after ${timeoutMs} ms`, { cause: error })
-      }
-      throw new Error(`mcp-client(${this.name}): ${label} failed: ${describeError(error)}`, { cause: error })
-    }
+    })
+  }
+
+  /** List every prompt advertised by the server (the SDK aggregates pages). */
+  async listPrompts(signal: AbortSignal): Promise<ListPromptsResult['prompts']> {
+    return await this.runRequest(signal, 'prompt list request', async (options) => {
+      if (this.client.getServerCapabilities()?.prompts === undefined) return []
+      return (await this.client.listPrompts(undefined, options)).prompts
+    })
+  }
+
+  /** Fetch one prompt, forwarding string arguments unchanged. */
+  async getPrompt(
+    rawName: string,
+    args: Record<string, string> | undefined,
+    signal: AbortSignal,
+  ): Promise<GetPromptResult> {
+    return await this.runRequest(signal, `prompt ${JSON.stringify(rawName)}`, options =>
+      this.client.getPrompt(
+        { name: rawName, ...args === undefined ? {} : { arguments: args } },
+        options,
+      ))
   }
 
   /** Close the SDK client (and, for stdio, its child process). Idempotent. */

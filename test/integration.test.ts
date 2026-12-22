@@ -4,6 +4,7 @@ import { apply, publicToolName } from '../src/index.js'
 import { Config as ConfigSchema, type Config as ConfigShape, type ServerConfig } from '../src/config.js'
 import { McpConnection } from '../src/connection.js'
 import {
+  FAKE_PROMPT_NAMES,
   FAKE_RESOURCE_TEMPLATE,
   FAKE_RESOURCE_URIS,
   FAKE_TOOL_NAMES,
@@ -66,6 +67,25 @@ async function waitUntil(check: () => boolean, timeoutMs: number): Promise<void>
   throw new Error('condition did not become true in time')
 }
 
+interface QueuedPromptMessage {
+  role?: string
+  source?: Record<string, unknown>
+  content?: Array<{ type?: string; text?: string }>
+}
+
+async function runPromptCommand(
+  harness: TestContext,
+  rawInput: string,
+  signal: AbortSignal = new AbortController().signal,
+): Promise<{ result: Awaited<ReturnType<NonNullable<ReturnType<TestContext['commands']['get']>>['handler']>>; queued: QueuedPromptMessage[] }> {
+  const definition = harness.commands.get('mcp-prompt')
+  if (definition === undefined) throw new Error('/mcp-prompt is not registered')
+  const queued: QueuedPromptMessage[] = []
+  const agent = { followup(message: unknown) { queued.push(message as QueuedPromptMessage) } }
+  const result = await definition.handler({ agent, rawInput, signal } as never)
+  return { result, queued }
+}
+
 describe('stdio server', () => {
   it('connects, lists tools under mcp__ names, calls them, and handles isError', async () => {
     const h = createTestContext()
@@ -84,7 +104,7 @@ describe('stdio server', () => {
       expect(structured).toMatchObject({ structuredContent: { double: 42 } })
 
       const failed = await h.invoke('mcp__demo__fail').then(
-        () => new Error('expected the isError result to reject'),
+        () => { throw new Error('expected the isError result to reject') },
         (error: unknown) => error as Error & { code?: string },
       )
       expect(failed.message).toContain('intentional tool failure')
@@ -465,6 +485,141 @@ describe('resources', () => {
     } finally {
       await h.dispose()
     }
+  }, 30_000)
+})
+
+describe('prompts', () => {
+  it('fetches a prompt, queues a user message with source metadata, and does not register a model tool', async () => {
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy') }))
+    try {
+      const beforeTools = new Set(h.tools.keys())
+      const { result, queued } = await runPromptCommand(h, ' demo greeting {"name":"Ada"}')
+
+      expect(result.kind).toBe('success')
+      expect(result.text).toContain('greeting')
+      expect(result.text).toContain('demo')
+      expect(queued).toHaveLength(1)
+
+      const message = queued[0]!
+      expect(message.role).toBe('user')
+      expect(message.source).toMatchObject({
+        kind: 'mcp-prompt',
+        server: 'demo',
+        prompt: 'greeting',
+        arguments: { name: 'Ada' },
+      })
+      const text = message.content?.map(block => block.text ?? '').join('\n') ?? ''
+      expect(text).toContain('MCP prompt "greeting" from server "demo"')
+      expect(text).toContain('[user]')
+      expect(text).toContain('Hello, Ada!')
+
+      // Prompts are user-triggered messages, never model tools.
+      expect(h.tools.size).toBe(beforeTools.size)
+      expect(h.tools.has('mcp-prompt')).toBe(false)
+      expect([...h.tools.keys()].some(name => name.includes('prompt'))).toBe(false)
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('preserves the role labels and order of multi-message prompts', async () => {
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy') }))
+    try {
+      const { queued } = await runPromptCommand(h, 'demo multi')
+      const text = queued[0]?.content?.[0]?.text ?? ''
+      expect(text.indexOf('[user]\nFirst user line.')).toBeGreaterThanOrEqual(0)
+      expect(text.indexOf('[assistant]\nAssistant line.')).toBeGreaterThan(text.indexOf('First user line.'))
+      expect(text.indexOf('[user]\nLast user line.')).toBeGreaterThan(text.indexOf('Assistant line.'))
+      expect(queued[0]?.source?.arguments).toBeUndefined()
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('renders non-text prompt content as readable placeholders instead of raw base64', async () => {
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy') }))
+    try {
+      const { queued } = await runPromptCommand(h, 'demo rich')
+      const text = queued[0]?.content?.[0]?.text ?? ''
+      expect(text).toContain('[image content not attached: image/png,')
+      expect(text).not.toContain('iVBORw0KGgo')
+      expect(text).toContain('[resource link: Welcome note <note://welcome>, text/markdown — A note]')
+      expect(text).toContain('[embedded resource note://welcome]\nembedded text')
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('lists prompts when only a server is supplied', async () => {
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy') }))
+    try {
+      const { result, queued } = await runPromptCommand(h, 'demo')
+      expect(result.kind).toBe('success')
+      for (const name of FAKE_PROMPT_NAMES) expect(result.text).toContain(name)
+      expect(result.text).toContain('name (required)')
+      expect(queued).toHaveLength(0)
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('returns readable command errors for bad usage, arguments and unavailable servers', async () => {
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy') }))
+    try {
+      const empty = await runPromptCommand(h, '')
+      expect(empty.result.kind).toBe('error')
+      expect(empty.result.text).toContain('Usage: /mcp-prompt')
+
+      const badJson = await runPromptCommand(h, 'demo greeting not-json')
+      expect(badJson.result.kind).toBe('error')
+      expect(badJson.result.text).toContain('invalid JSON arguments')
+
+      const badShape = await runPromptCommand(h, 'demo greeting []')
+      expect(badShape.result.kind).toBe('error')
+      expect(badShape.result.text).toContain('JSON object')
+
+      const badValue = await runPromptCommand(h, 'demo greeting {"name":5}')
+      expect(badValue.result.kind).toBe('error')
+      expect(badValue.result.text).toContain('must be a string')
+
+      const unknownServer = await runPromptCommand(h, 'nope greeting')
+      expect(unknownServer.result.kind).toBe('error')
+      expect(unknownServer.result.text).toContain('not available')
+      expect(unknownServer.result.text).toContain('demo')
+
+      const unknownPrompt = await runPromptCommand(h, 'demo missing')
+      expect(unknownPrompt.result.kind).toBe('error')
+      expect(unknownPrompt.result.text).toContain('mcp-client(demo)')
+      expect(unknownPrompt.result.text).toContain('missing')
+      expect(unknownPrompt.queued).toHaveLength(0)
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('handles a server without prompts capability and removes the command on unload', async () => {
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({
+      demo: { ...stdioConfig('legacy'), args: [FAKE, 'legacy', 'no-prompts'] },
+    }))
+    try {
+      const listed = await runPromptCommand(h, 'demo')
+      expect(listed.result.kind).toBe('success')
+      expect(listed.result.text).toContain('has no prompts')
+
+      const requested = await runPromptCommand(h, 'demo greeting {"name":"Ada"}')
+      expect(requested.result.kind).toBe('error')
+      expect(requested.result.text).toContain('mcp-client(demo)')
+      expect(requested.queued).toHaveLength(0)
+    } finally {
+      await h.dispose()
+    }
+    expect(h.commands.has('mcp-prompt')).toBe(false)
   }, 30_000)
 })
 

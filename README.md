@@ -1,10 +1,10 @@
 # @insky2005/dsh-mcp-client
 
-一个独立的 DSH MCP client 插件。它自己用官方 `@modelcontextprotocol/client` SDK 连接外部 MCP 服务器，再把服务器的 tools 以 DSH 模型工具的形式暴露给模型，并通过 DSH 的 `mcpResources` 服务提供 resources。
+一个独立的 DSH MCP client 插件。它自己用官方 `@modelcontextprotocol/client` SDK 连接外部 MCP 服务器，再把服务器的 tools 以 DSH 模型工具的形式暴露给模型，通过 DSH 的 `mcpResources` 服务提供 resources，并用 `/mcp-prompt` 把服务器声明的 prompt 作为用户消息加入会话。
 
 - 包名：`@insky2005/dsh-mcp-client`
 - 插件行 id：`insky2005-dsh-mcp-client`
-- v0.2 范围：**tools + resources + `/mcp-status`**，同时支持 **stdio** 和 **streamable-http**
+- v0.3 范围：**tools + resources + prompts + `/mcp-status`**，同时支持 **stdio** 和 **streamable-http**
 
 ## 安装
 
@@ -14,7 +14,7 @@
 
 ```sh
 npm pack
-dsh plugin --profile desktop add ./insky2005-dsh-mcp-client-0.2.0.tgz
+dsh plugin --profile desktop add ./insky2005-dsh-mcp-client-0.3.0.tgz
 ```
 
 安装后可确认插件行显示正常，并在新会话中输入 `/mcp-status`。
@@ -57,11 +57,11 @@ dsh plugin --profile desktop add ./insky2005-dsh-mcp-client-0.2.0.tgz
 | `args` / `env` / `cwd` | 否 | `[]` / `{}` / — | stdio 子进程参数、额外环境变量、工作目录 |
 | `url` | streamable-http 必填 | — | MCP HTTP 端点，必须是 http(s) 绝对地址 |
 | `headers` | 否 | `{}` | 附加到 HTTP 请求的请求头 |
-| `toolCallTimeoutMs` | 否 | `60000` | 单次 `tools/call` 或 resource 请求超时（毫秒） |
+| `toolCallTimeoutMs` | 否 | `60000` | 单次 `tools/call`、resource 或 prompt 请求超时（毫秒） |
 
 未知字段会报配置校验错误。stdio 子进程的环境不是整个 `process.env`，而是 `@deepseek-ai/dsh-subprocess` 的 `scrubbedParentEnv()` 再合并用户配置的 `env`。
 
-v0.2 **不支持**：OAuth、`${credential:...}` 模板、`toolLoading: on-demand`、自动重连、`enabled` 开关；也不支持 prompts、elicitation、resource subscriptions 和 tasks。
+v0.3 **不支持**：OAuth、`${credential:...}` 模板、`toolLoading: on-demand`、自动重连、`enabled` 开关；也不支持 elicitation、resource subscriptions、prompt list-changed 通知和 tasks。
 
 ## 工具命名
 
@@ -95,8 +95,43 @@ profile 里挂载了 DSH 的 `mcp-resources` 服务时，它会提供三个共�
 
 - 服务器没有声明 `resources` capability 时，两个 list 请求返回空列表，`read_mcp_resource` 会返回可读错误。
 - 读到的 resource 文本会进入模型上下文；它和工具结果一样都是服务器提供的不可信内容。二进制 `blob` 保留在 JSON canonical 结果里，DSH 渲染为长度描述，不会投影成原生图片/音频。
-- v0.2 不支持 resource 订阅或更新通知；需要新内容时重新 list/read。
+- v0.3 不支持 resource 订阅或更新通知；需要新内容时重新 list/read。
 - profile 没有挂载 `mcpResources` 服务时，插件仍然提供 tools 和 `/mcp-status`，只是不注册 resource provider。
+
+## Prompts
+
+MCP prompt 是**用户触发**的对话模板，不注册成模型工具，也不会自动进入上下文。使用 slash command 手动加载：
+
+```text
+/mcp-prompt <server> <prompt> [JSON arguments]
+```
+
+例如：
+
+```text
+/mcp-prompt demo greeting {"name":"Ada"}
+```
+
+只写 server 可以列出它提供的 prompts：
+
+```text
+/mcp-prompt demo
+```
+
+处理流程：
+
+1. 调用 MCP 的 `prompts/list` / `prompts/get`。
+2. 将返回的 messages 转成一条 **用户消息**（每条 MCP message 的 `[user]` / `[assistant]` 角色标签会保留在文本里）。
+3. 通过 `agent.followup(createUserMessage(...))` 把这条消息排进对话。消息的 `source` 标记为 `kind: 'mcp-prompt'`，带上 `server`、`prompt` 和（如果有）`arguments`，避免把服务器内容当成 system prompt。
+4. 命令本身的返回只是一句 UI 提示，不进入模型上下文。
+
+注意：
+
+- 可选 JSON arguments 必须是“键和值都是字符串”的 JSON 对象；语法或类型错误会作为命令错误显示。
+- 服务器没有声明 `prompts` capability 时：列出 prompts 返回空列表，加载 prompt 返回可读错误。
+- 非文本 prompt 内容：`image`/`audio` 只显示可读占位符（不附带原始 base64），`resource_link` 和嵌入文本 resource 会转成可读文本，嵌入的二进制 resource 只显示长度。
+- prompt 内容是不可信的服务器提供文本；通过普通用户消息进入模型上下文，不是 system 指令。
+- v0.3 不支持 prompt list-changed 订阅；需要最新内容时重新执行命令。
 
 ## 同名 server 与冲突
 
@@ -117,14 +152,14 @@ remote: failed: ...connect ECONNREFUSED...
 authx-mcp: conflict — serverName "authx-mcp" 已被内置 MCP manager 使用。...
 ```
 
-状态包括 `connecting`、`connected`（工具数）、`failed`（可读原因）以及 `conflict`（冲突提示）。v0.2 不自动重连：连接断了就显示 `failed`，之后的工具和 resource 调用会失败，改配置或重新加载插件才会重连。
+状态包括 `connecting`、`connected`（工具数）、`failed`（可读原因）以及 `conflict`（冲突提示）。v0.3 不自动重连：连接断了就显示 `failed`，之后的工具、resource 和 prompt 调用会失败，改配置或重新加载插件才会重连。
 
 ## 生命周期与错误处理
 
-- 工具、`/mcp-status` 和 resource provider 的 disposer 都由 `ctx.effect` 管理；插件卸载/重载时先注销 resource provider 与工具、命令，再 `client.close()`，stdio 子进程随 transport 关闭。
+- 工具、`/mcp-status`、`/mcp-prompt` 和 resource provider 的 disposer 都由 `ctx.effect` 管理；插件卸载/重载时先注销 resource provider、工具与命令，再 `client.close()`，stdio 子进程随 transport 关闭。
 - 某一台 server 连接失败不会让整个插件失败，也不会影响其他 server；失败原因进入 `/mcp-status`。
-- 每次工具调用或 resource 请求把 `execution.signal` 和 `AbortSignal.timeout(toolCallTimeoutMs)` 合成一个 signal 传给 SDK；超时和取消都会稳定地 reject，错误里带有 server 名和原始工具名。
-- 客户端握手显式使用 `versionNegotiation: { mode: 'auto' }`，同时支持 `2026-07-28` 和 `2025-11-25` 协议。v0.2 的 `capabilities` 仍是 `{}`。
+- 每次工具调用、resource 请求或 prompt 请求都把 `execution.signal` 和 `AbortSignal.timeout(toolCallTimeoutMs)` 合成一个 signal 传给 SDK；超时和取消都会稳定地 reject，错误里带有 server 名和请求对象名。
+- 客户端握手显式使用 `versionNegotiation: { mode: 'auto' }`，同时支持 `2026-07-28` 和 `2025-11-25` 协议。v0.3 的 `capabilities` 仍是 `{}`。
 
 ## 开发
 
@@ -139,6 +174,6 @@ npm test           # vitest，含 stdio 和 streamable-http 假服务器
 npm pack --dry-run
 ```
 
-源码在 `src/`：`index.ts`（插件入口）、`config.ts`（配置 schema）、`connection.ts`（官方 SDK 连接与 resource 请求）、`naming.ts`（公开工具名）、`tools.ts`（tools 桥接与事务性注册）、`status.ts`（`/mcp-status`）。测试使用官方 SDK 写的假 MCP server（`test/fake-server.ts`）：`modern` 只接受 2026 协议，`legacy` 走旧协议；它同时提供 text、blob、template 和会失败的 resource，HTTP 由 `createMcpHandler` / `legacyStatelessFallback` 提供。
+源码在 `src/`：`index.ts`（插件入口）、`config.ts`（配置 schema）、`connection.ts`（官方 SDK 连接与 tool/resource/prompt 请求）、`naming.ts`（公开工具名）、`tools.ts`（tools 桥接与事务性注册）、`prompts.ts`（`/mcp-prompt` 与 prompt 渲染）、`status.ts`（`/mcp-status`）。测试使用官方 SDK 写的假 MCP server（`test/fake-server.ts`）：`modern` 只接受 2026 协议，`legacy` 走旧协议；它同时提供 text、blob、template、会失败的 resource，以及 text、多角色、非文本内容的 prompts；HTTP 由 `createMcpHandler` / `legacyStatelessFallback` 提供。
 
-发布前先完成本地目录和 tarball 验证。`npm pack --dry-run` 应包含 `lib/`、`cordis.patch.yml`、`locale/*.json`、`icon.svg` 和 `README.md`。发布命令为 `npm publish --access public`；v0.2 尚未自动发布。
+发布前先完成本地目录和 tarball 验证。`npm pack --dry-run` 应包含 `lib/`、`cordis.patch.yml`、`locale/*.json`、`icon.svg` 和 `README.md`。发布命令为 `npm publish --access public`；v0.3 尚未自动发布。

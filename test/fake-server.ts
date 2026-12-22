@@ -21,12 +21,17 @@ import { z } from 'zod'
 export const FAKE_TOOL_NAMES = ['echo', 'add', 'fail', 'slow', 'dotted.name', 'structured', 'pid'] as const
 export const FAKE_RESOURCE_URIS = ['note://welcome', 'blob://tiny', 'broken://resource', 'slow://wait'] as const
 export const FAKE_RESOURCE_TEMPLATE = 'greeting://{name}'
+export const FAKE_PROMPT_NAMES = ['greeting', 'multi', 'rich'] as const
+
+const TINY_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 
 export interface FakeServerOptions {
   /** Register no tools at all (the server still advertises the tools capability). */
   empty?: boolean
   /** Register demo resources (default true); false omits the resources capability entirely. */
   resources?: boolean
+  /** Register demo prompts (default true); false omits the prompts capability entirely. */
+  prompts?: boolean
 }
 
 async function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -47,7 +52,13 @@ async function sleep(ms: number, signal: AbortSignal): Promise<void> {
 export function createFakeServer(options: FakeServerOptions = {}): McpServer {
   const server = new McpServer(
     { name: 'dsh-mcp-client-fake', version: '1.0.0' },
-    { capabilities: { tools: {}, ...(options.resources === false ? {} : { resources: {} }) } },
+    {
+      capabilities: {
+        tools: {},
+        ...(options.resources === false ? {} : { resources: {} }),
+        ...(options.prompts === false ? {} : { prompts: {} }),
+      },
+    },
   )
 
   if (options.resources !== false) {
@@ -96,6 +107,56 @@ export function createFakeServer(options: FakeServerOptions = {}): McpServer {
         contents: [{ uri: uri.href, mimeType: 'text/plain', text: `Hello, ${String(variables.name)}!` }],
       }),
     )
+  }
+
+  if (options.prompts !== false) {
+    server.registerPrompt('greeting', {
+      title: 'Greeting',
+      description: 'Greet a person by name.',
+      argsSchema: z.object({ name: z.string() }),
+    }, async ({ name }) => ({
+      description: 'A greeting prompt',
+      messages: [{ role: 'user' as const, content: { type: 'text' as const, text: `Hello, ${name}!` } }],
+    }))
+
+    server.registerPrompt('multi', {
+      description: 'A prompt with three messages across both roles.',
+    }, async () => ({
+      messages: [
+        { role: 'user' as const, content: { type: 'text' as const, text: 'First user line.' } },
+        { role: 'assistant' as const, content: { type: 'text' as const, text: 'Assistant line.' } },
+        { role: 'user' as const, content: { type: 'text' as const, text: 'Last user line.' } },
+      ],
+    }))
+
+    server.registerPrompt('rich', {
+      description: 'A prompt with text, image, resource link and embedded resource content.',
+    }, async () => ({
+      messages: [
+        { role: 'user' as const, content: { type: 'text' as const, text: 'Look at this:' } },
+        {
+          role: 'user' as const,
+          content: { type: 'image' as const, data: TINY_PNG_BASE64, mimeType: 'image/png' },
+        },
+        {
+          role: 'user' as const,
+          content: {
+            type: 'resource_link' as const,
+            name: 'Welcome note',
+            uri: 'note://welcome',
+            mimeType: 'text/markdown',
+            description: 'A note',
+          },
+        },
+        {
+          role: 'user' as const,
+          content: {
+            type: 'resource' as const,
+            resource: { uri: 'note://welcome', mimeType: 'text/markdown', text: 'embedded text' },
+          },
+        },
+      ],
+    }))
   }
 
   if (options.empty === true) return server
@@ -263,5 +324,6 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
   await runStdioServer(mode, {
     empty: process.argv.includes('empty'),
     resources: !process.argv.includes('no-resources'),
+    prompts: !process.argv.includes('no-prompts'),
   })
 }

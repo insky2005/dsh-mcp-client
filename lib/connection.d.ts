@@ -9,8 +9,12 @@
  * v0.2 adds resource access on the same connection (`resources/list`,
  * `resources/templates/list`, `resources/read`), exposed through the shared
  * `@deepseek-ai/dsh-mcp-resources` tools.
+ *
+ * v0.3 adds prompt listing and retrieval for the `/mcp-prompt` command. Prompts
+ * are conversation templates, not model tools, and are never registered on
+ * `ctx.tools`.
  */
-import { type Tool, type Transport } from '@modelcontextprotocol/client';
+import { type GetPromptResult, type ListPromptsResult, type Tool, type Transport } from '@modelcontextprotocol/client';
 import type { McpResourceProvider } from '@deepseek-ai/dsh-mcp-resources';
 import type { ServerConfig } from './config.js';
 import type { ServerState } from './status.js';
@@ -41,6 +45,11 @@ export declare class McpConnection {
      */
     connect(): Promise<Tool[]>;
     /**
+     * Shared cancellation, timeout, connection-state and error-context wrapper
+     * for every MCP request made over this connection.
+     */
+    private runRequest;
+    /**
      * Forward one `tools/call`, combining the caller's cancellation with a
      * per-call timeout. Errors always name the server and upstream tool.
      */
@@ -51,6 +60,10 @@ export declare class McpConnection {
      * is passed through unchanged.
      */
     private requestResource;
+    /** List every prompt advertised by the server (the SDK aggregates pages). */
+    listPrompts(signal: AbortSignal): Promise<ListPromptsResult['prompts']>;
+    /** Fetch one prompt, forwarding string arguments unchanged. */
+    getPrompt(rawName: string, args: Record<string, string> | undefined, signal: AbortSignal): Promise<GetPromptResult>;
     /** Close the SDK client (and, for stdio, its child process). Idempotent. */
     dispose(): Promise<void>;
 }

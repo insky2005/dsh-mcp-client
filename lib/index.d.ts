@@ -6,8 +6,9 @@
  * `ctx.tools` under `mcp__<serverName>__<rawName>`, exposes `/mcp-status`,
  * and tears all of it down through Cordis effects.
  *
- * v0.2 scope: tools + resources + `/mcp-status`, stdio and Streamable HTTP.
- * No reconnect, OAuth, credential templates, prompts, elicitation or tasks.
+ * v0.3 scope: tools + resources + prompts + `/mcp-status`, stdio and
+ * Streamable HTTP. No reconnect, OAuth, credential templates, elicitation or
+ * tasks.
  */
 import type { Context } from '@deepseek-ai/cordis';
 import { Config } from './config.js';
@@ -17,6 +18,7 @@ export { McpConnection } from './connection.js';
 export type { Config as McpClientConfig, ServerConfig, StdioServerConfig, StreamableHttpServerConfig } from './config.js';
 export type { ServerState, ServerStatusEntry } from './status.js';
 export type { ToolBridgeOptions } from './tools.js';
+export { renderPromptMessages } from './prompts.js';
 /** Cordis plugin name used by loader diagnostics. */
 export declare const name = "insky2005-dsh-mcp-client";
 /** Services required by this plugin. `mcpManager` and `mcpResources` are looked up optionally. */

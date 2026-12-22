@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Independent MCP client",
-    "description": "Connects external MCP servers over stdio or Streamable HTTP and exposes their tools to the model as mcp__<server>__<tool>. It also supplies resources through the shared list_mcp_resources, list_mcp_resource_templates, and read_mcp_resource tools. Add servers under config.servers; run /mcp-status to see each connection's state and tool count. v0.2 supports tools and resources only. A server name already owned by the built-in MCP manager is skipped with a conflict notice. No OAuth, automatic reconnect, prompts, resource subscriptions, or elicitation in this version."
+    "description": "Connects external MCP servers over stdio or Streamable HTTP and exposes their tools to the model as mcp__<server>__<tool>. It also supplies resources through the shared list_mcp_resources, list_mcp_resource_templates, and read_mcp_resource tools, and loads server prompts into the conversation with /mcp-prompt. Add servers under config.servers; run /mcp-status to see each connection's state and tool count. v0.3 supports tools, resources and prompts. A server name already owned by the built-in MCP manager is skipped with a conflict notice. No OAuth, automatic reconnect, elicitation, resource subscriptions, or tasks in this version."
   }
 }

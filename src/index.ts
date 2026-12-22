@@ -6,13 +6,14 @@
  * `ctx.tools` under `mcp__<serverName>__<rawName>`, exposes `/mcp-status`,
  * and tears all of it down through Cordis effects.
  *
- * v0.3 scope: tools + resources + prompts + `/mcp-status`, stdio and
- * Streamable HTTP. No reconnect, OAuth, credential templates, elicitation or
+ * v0.4 scope: tools + resources + prompts + form elicitation + `/mcp-status`,
+ * stdio and Streamable HTTP. No reconnect, OAuth, credential templates or
  * tasks.
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { Config } from './config.js'
-import { McpConnection } from './connection.js'
+import { McpConnection, type McpConnectionOptions } from './connection.js'
+import { answerElicitation, type ElicitationQuestioner } from './elicitation.js'
 import { describeError } from './errors.js'
 import {
   builtInConflictMessage,
@@ -36,7 +37,7 @@ export { renderPromptMessages } from './prompts.js'
 /** Cordis plugin name used by loader diagnostics. */
 export const name = 'insky2005-dsh-mcp-client'
 
-/** Services required by this plugin. `mcpManager` and `mcpResources` are looked up optionally. */
+/** Services required by this plugin. `mcpManager`, `mcpResources` and `userQuestions` are looked up optionally. */
 export const inject = ['tools', 'commands']
 
 interface ServerRecord {
@@ -119,6 +120,10 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   })))
 
   const builtInNames = readBuiltInServerNames(ctx)
+  const userQuestions = ctx.get('userQuestions') as ElicitationQuestioner | undefined
+  const elicit: McpConnectionOptions['elicit'] = userQuestions === undefined
+    ? undefined
+    : (request, signal, agent) => answerElicitation(request, signal, userQuestions, agent)
 
   await Promise.all(serverNames.map(async (serverName): Promise<void> => {
     const record = records.get(serverName)!
@@ -131,7 +136,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       return
     }
 
-    const connection = new McpConnection(serverName, serverConfig)
+    const connection = new McpConnection(serverName, serverConfig, elicit === undefined ? {} : { elicit })
     record.connection = connection
     cleanups.push(() => connection.dispose())
 

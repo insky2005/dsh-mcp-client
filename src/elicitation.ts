@@ -1,0 +1,313 @@
+/**
+ * Map MCP elicitation requests onto DSH's user-questions service.
+ *
+ * MCP servers can ask for structured user input during a tool call (legacy
+ * `elicitation/create` requests and 2026-07-28 `input_required` results). We
+ * present the request's requestedSchema as DSH questions, wait for the user's
+ * answer, and translate that answer back into an MCP ElicitResult.
+ *
+ * Nothing here approves an elicitation automatically: missing required
+ * fields become a `decline` result, URL-mode requests are declined (v0.4 does
+ * not declare the URL capability), and transport abort/timeout errors propagate
+ * to fail the original request.
+ */
+import type { ElicitRequest, ElicitResult } from '@modelcontextprotocol/client'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type {
+  AskUserQuestionAnswer,
+  AskUserQuestionAnswerItem,
+  AskUserQuestionItem,
+  AskUserQuestionOption,
+} from '@deepseek-ai/dsh-user-questions'
+
+/** The slice of DSH's user-questions service this module needs. */
+export interface ElicitationQuestioner {
+  ask(request: {
+    questions: AskUserQuestionItem[]
+    agent?: Agent
+    signal: AbortSignal
+  }): Promise<AskUserQuestionAnswer>
+}
+
+interface SchemaProperty {
+  type?: string
+  title?: string
+  description?: string
+  enum?: string[]
+  enumNames?: string[]
+  oneOf?: Array<{ const: string; title?: string }>
+  items?: {
+    enum?: string[]
+    anyOf?: Array<{ const: string; title?: string }>
+  }
+  default?: unknown
+}
+
+interface RequestedSchema {
+  properties?: Record<string, SchemaProperty>
+  required?: string[]
+}
+
+type AnswerValue = string | number | boolean | string[]
+
+interface ValuePlan {
+  key: string
+  required: boolean
+  kind: 'string' | 'number' | 'integer' | 'boolean' | 'enum' | 'array'
+  labelToValue?: Map<string, string | boolean>
+  allowedValues?: Array<string | boolean>
+  question: AskUserQuestionItem
+}
+
+function choiceOptions(enumValues: string[], enumNames?: string[]): {
+  options: AskUserQuestionOption[]
+  labelToValue: Map<string, string>
+  allowedValues: string[]
+} {
+  const options: AskUserQuestionOption[] = []
+  const labelToValue = new Map<string, string>()
+  enumValues.forEach((value, index) => {
+    const label = enumNames?.[index] ?? value
+    options.push({ label })
+    labelToValue.set(label, value)
+    // Also accept the raw value when the user types it as custom text.
+    if (!labelToValue.has(value)) labelToValue.set(value, value)
+  })
+  return { options, labelToValue, allowedValues: enumValues }
+}
+
+function oneOfChoices(items: Array<{ const: string; title?: string }>): {
+  options: AskUserQuestionOption[]
+  labelToValue: Map<string, string>
+  allowedValues: string[]
+} {
+  return choiceOptions(items.map(item => item.const), items.map(item => item.title ?? item.const))
+}
+
+function buildPlan(key: string, property: SchemaProperty, required: boolean, message: string): ValuePlan {
+  const title = property.title ?? key
+  const detail = [
+    property.description,
+    property.default === undefined ? undefined : `Default: ${JSON.stringify(property.default)}`,
+  ].filter((line): line is string => line !== undefined).join('\n')
+
+  const question: AskUserQuestionItem = {
+    id: key,
+    question: `${message}\n\n${title}${required ? '' : ' (optional)'}`,
+    ...detail.length === 0 ? {} : { detail },
+  }
+
+  if (property.type === 'boolean') {
+    return {
+      key,
+      required,
+      kind: 'boolean',
+      allowedValues: [true, false],
+      labelToValue: new Map<string, string | boolean>([['Yes', true], ['No', false]]),
+      question: { ...question, options: [{ label: 'Yes' }, { label: 'No' }] },
+    }
+  }
+
+  if (property.type === 'array' && property.items !== undefined) {
+    if (property.items.enum !== undefined) {
+      const choices = choiceOptions(property.items.enum)
+      return {
+        key,
+        required,
+        kind: 'array',
+        allowedValues: choices.allowedValues,
+        labelToValue: choices.labelToValue,
+        question: { ...question, options: choices.options, multiSelect: true },
+      }
+    }
+    if (property.items.anyOf !== undefined) {
+      const choices = oneOfChoices(property.items.anyOf)
+      return {
+        key,
+        required,
+        kind: 'array',
+        allowedValues: choices.allowedValues,
+        labelToValue: choices.labelToValue,
+        question: { ...question, options: choices.options, multiSelect: true },
+      }
+    }
+  }
+
+  if (property.enum !== undefined) {
+    const choices = choiceOptions(property.enum, property.enumNames)
+    return {
+      key,
+      required,
+      kind: 'enum',
+      allowedValues: choices.allowedValues,
+      labelToValue: choices.labelToValue,
+      question: { ...question, options: choices.options },
+    }
+  }
+
+  if (property.oneOf !== undefined) {
+    const choices = oneOfChoices(property.oneOf)
+    return {
+      key,
+      required,
+      kind: 'enum',
+      allowedValues: choices.allowedValues,
+      labelToValue: choices.labelToValue,
+      question: { ...question, options: choices.options },
+    }
+  }
+
+  if (property.type === 'number' || property.type === 'integer') {
+    return { key, required, kind: property.type, question }
+  }
+
+  return { key, required, kind: 'string', question }
+}
+
+function invalidAnswer(plan: ValuePlan, detail: string): never {
+  throw new Error(`Invalid elicitation answer for field ${JSON.stringify(plan.key)}: ${detail}`)
+}
+
+function convertAnswer(plan: ValuePlan, answer: AskUserQuestionAnswerItem | undefined): AnswerValue | undefined {
+  const selected = answer?.selected ?? []
+  const custom = answer?.custom?.trim() ?? ''
+  const hasCustom = custom.length > 0
+
+  switch (plan.kind) {
+    case 'string':
+      return hasCustom ? custom : selected[0]
+
+    case 'number':
+    case 'integer': {
+      const raw = hasCustom ? custom : selected[0]
+      if (raw === undefined || raw.length === 0) return undefined
+      const value = Number(raw)
+      if (!Number.isFinite(value)) invalidAnswer(plan, `expected a ${plan.kind}`)
+      if (plan.kind === 'integer' && !Number.isInteger(value)) invalidAnswer(plan, 'expected an integer')
+      return value
+    }
+
+    case 'boolean': {
+      if (hasCustom) {
+        const normalized = custom.toLowerCase()
+        if (['true', 'yes', 'y', '1'].includes(normalized)) return true
+        if (['false', 'no', 'n', '0'].includes(normalized)) return false
+        invalidAnswer(plan, 'expected yes/no')
+      }
+      if (selected.length !== 1) return undefined
+      const value = plan.labelToValue?.get(selected[0]!) ?? plan.allowedValues?.find(allowed => String(allowed) === selected[0])
+      if (typeof value !== 'boolean') invalidAnswer(plan, 'expected yes/no')
+      return value
+    }
+
+    case 'enum': {
+      const raw = hasCustom ? custom : selected[0]
+      if (raw === undefined || raw.length === 0) return undefined
+      const value = plan.labelToValue?.get(raw)
+        ?? plan.allowedValues?.find(allowed => allowed === raw)
+      if (value === undefined) invalidAnswer(plan, 'choose one of the offered options')
+      return value
+    }
+
+    case 'array': {
+      const values: string[] = []
+      for (const label of selected) {
+        const value = plan.labelToValue?.get(label) ?? plan.allowedValues?.find(allowed => allowed === label)
+        if (typeof value !== 'string') invalidAnswer(plan, 'choose only offered options')
+        values.push(value)
+      }
+      if (hasCustom) {
+        for (const part of custom.split(',').map(part => part.trim()).filter(Boolean)) {
+          const value = plan.labelToValue?.get(part) ?? plan.allowedValues?.find(allowed => allowed === part)
+          if (typeof value !== 'string') invalidAnswer(plan, `unknown option ${JSON.stringify(part)}`)
+          values.push(value)
+        }
+      }
+      if (values.length === 0) return undefined
+      return [...new Set(values)]
+    }
+  }
+}
+
+function isAnswered(answer: AskUserQuestionAnswerItem | undefined): boolean {
+  return answer !== undefined
+    && ((answer.selected?.length ?? 0) > 0 || (answer.custom?.trim().length ?? 0) > 0)
+}
+
+/** A user-questions confirmation used only when an elicitation schema has no fields. */
+async function askEmptySchema(
+  message: string,
+  questioner: ElicitationQuestioner,
+  signal: AbortSignal,
+  agent: Agent | undefined,
+): Promise<ElicitResult> {
+  const id = 'mcp-elicitation-confirm'
+  const answer = await questioner.ask({
+    questions: [{
+      id,
+      question: message,
+      options: [{ label: 'Accept' }, { label: 'Decline' }],
+    }],
+    ...agent === undefined ? {} : { agent },
+    signal,
+  })
+  const chosen = answer.answers.find(item => item.id === id)
+  return chosen?.selected.includes('Accept') === true
+    ? { action: 'accept', content: {} }
+    : { action: 'decline' }
+}
+
+/**
+ * Convert one MCP elicitation request into a userQuestions flow and back into
+ * an MCP ElicitResult. Throws when the answer cannot be converted (for
+ * example a non-numeric answer to an integer field) or the question is
+ * aborted; both fail the original MCP request.
+ */
+export async function answerElicitation(
+  request: ElicitRequest,
+  signal: AbortSignal,
+  questioner: ElicitationQuestioner,
+  agent?: Agent,
+): Promise<ElicitResult> {
+  const params = request.params
+  if (params.mode === 'url') {
+    // v0.4 declares only the form elicitation capability. Do not pretend a URL
+    // flow was completed when this client has not opened the URL.
+    return { action: 'decline' }
+  }
+  if (params.mode !== undefined && params.mode !== 'form') {
+    return { action: 'decline' }
+  }
+
+  const schema = params.requestedSchema as unknown as RequestedSchema
+  const properties = schema.properties ?? {}
+  const required = new Set(schema.required ?? [])
+  const plans = Object.entries(properties).map(([key, property]) =>
+    buildPlan(key, property, required.has(key), params.message))
+
+  if (plans.length === 0) return await askEmptySchema(params.message, questioner, signal, agent)
+
+  const answer = await questioner.ask({
+    questions: plans.map(plan => plan.question),
+    ...agent === undefined ? {} : { agent },
+    signal,
+  })
+  const byId = new Map(answer.answers.map(item => [item.id, item]))
+
+  const content: Record<string, AnswerValue> = {}
+  for (const plan of plans) {
+    const item = byId.get(plan.key)
+    if (!isAnswered(item)) {
+      if (plan.required) return { action: 'decline' }
+      continue
+    }
+    const value = convertAnswer(plan, item)
+    if (value === undefined) {
+      if (plan.required) return { action: 'decline' }
+      continue
+    }
+    content[plan.key] = value
+  }
+
+  return { action: 'accept', content }
+}

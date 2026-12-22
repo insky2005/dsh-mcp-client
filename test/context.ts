@@ -7,6 +7,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { CommandDefinition } from '@deepseek-ai/dsh-commands'
 import type { McpResourceProvider, McpResourceRequest } from '@deepseek-ai/dsh-mcp-resources'
+import type { AskUserQuestionAnswer, AskUserQuestionRequest } from '@deepseek-ai/dsh-user-questions'
 import type { ToolDefinition, ToolExecution, ToolRunContext } from '@deepseek-ai/dsh-tools'
 
 export interface FakeManagerView {
@@ -19,6 +20,10 @@ export interface TestContextOptions {
   manager?: { list(): FakeManagerView[] } | undefined
   /** Mount the fake `mcpResources` service (default true). */
   resources?: boolean
+  /** Optional fake user-questions answerer. When present the client declines/asks through it. */
+  userQuestions?: { ask(request: AskUserQuestionRequest): Promise<AskUserQuestionAnswer> } | undefined
+  /** Optional calling agent passed with test tool executions. */
+  agent?: unknown
 }
 
 export interface TestContext {
@@ -90,6 +95,7 @@ export function createTestContext(options: TestContextOptions = {}): TestContext
     get(name: string) {
       if (name === 'mcpManager') return options.manager
       if (name === 'mcpResources') return resourceService
+      if (name === 'userQuestions') return options.userQuestions
       return undefined
     },
   } as unknown as Context
@@ -109,12 +115,18 @@ export function createTestContext(options: TestContextOptions = {}): TestContext
     async invoke(name, args = {}, signal = new AbortController().signal) {
       const definition = tools.get(name)
       if (definition === undefined) throw new Error(`test tool "${name}" is not registered`)
-      return await definition.execute(args, { signal } as ToolRunContext)
+      return await definition.execute(args, {
+        signal,
+        ...options.agent === undefined ? {} : { agent: options.agent },
+      } as ToolRunContext)
     },
     async requestResource(server, request, signal = new AbortController().signal) {
       const provider = resourceProviders.get(server)
       if (provider === undefined) throw new Error(`test resource server "${server}" is not registered`)
-      return await provider.request(request, { signal } as ToolExecution)
+      return await provider.request(request, {
+        signal,
+        ...options.agent === undefined ? {} : { agent: options.agent },
+      } as ToolExecution)
     },
   }
 }

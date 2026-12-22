@@ -13,16 +13,23 @@
  * v0.3 adds prompt listing and retrieval for the `/mcp-prompt` command. Prompts
  * are conversation templates, not model tools, and are never registered on
  * `ctx.tools`.
+ *
+ * v0.4 declares the form-mode elicitation capability, routes legacy
+ * `elicitation/create` requests and 2026-07-28 `input_required` rounds through
+ * the SDK driver, and answers them with DSH's user-questions service.
  */
 import {
   Client,
   StreamableHTTPClientTransport,
+  type ElicitRequest,
+  type ElicitResult,
   type GetPromptResult,
   type ListPromptsResult,
   type Tool,
   type Transport,
 } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { McpResourceProvider, McpResourceRequest } from '@deepseek-ai/dsh-mcp-resources'
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
 import type { ServerConfig } from './config.js'
@@ -31,6 +38,19 @@ import type { ServerState } from './status.js'
 import { CLIENT_NAME, CLIENT_VERSION } from './version.js'
 
 type ResourceResult = Awaited<ReturnType<McpResourceProvider['request']>>
+
+/** Maximum SDK input-required retry rounds for one MCP request. */
+const MAX_INPUT_REQUIRED_ROUNDS = 10
+
+/** Optional callbacks supplied by the plugin context. */
+export interface McpConnectionOptions {
+  /**
+   * Answer one MCP elicitation form. When omitted, the client does not
+   * declare the elicitation capability and the SDK cannot fulfil
+   * `input_required` elicitation requests.
+   */
+  elicit?: (request: ElicitRequest, signal: AbortSignal, agent: Agent | undefined) => Promise<ElicitResult>
+}
 
 /** Build the SDK transport for one resolved server config. */
 export function createTransport(config: ServerConfig): Transport {
@@ -66,23 +86,41 @@ export class McpConnection {
   private currentStatus: ServerState = { state: 'connecting' }
   private closing: Promise<void> | undefined
   private closedByUs = false
+  /**
+   * Caller agents of in-flight requests. A legacy (2025-era) server can send
+   * `elicitation/create` without a protocol-level link to the originating
+   * request, so an active context is the only attribution available there.
+   */
+  private readonly activeAgents: Array<Agent | undefined> = []
 
-  constructor(name: string, config: ServerConfig) {
+  constructor(name: string, config: ServerConfig, options: McpConnectionOptions = {}) {
     this.name = name
     this.config = config
     this.client = new Client(
       { name: CLIENT_NAME, version: CLIENT_VERSION },
       {
-        // v0.1 declares no client capabilities (no elicitation, sampling or roots).
-        capabilities: {},
+        // Only claim elicitation when a handler is actually installed. No
+        // sampling, roots or URL-mode elicitation support is declared.
+        capabilities: options.elicit === undefined ? {} : { elicitation: { form: {} } },
         // The SDK defaults to the legacy 2025 handshake. Opt into probing
         // `server/discover` first so both 2026-07-28 and older servers work.
         versionNegotiation: { mode: 'auto' },
+        // The SDK driver fulfils 2026-07-28 input_required rounds through the
+        // registered elicitation handler and retries until a complete result
+        // or this round cap. The outer per-call timeout still bounds the whole
+        // flow.
+        inputRequired: { autoFulfill: true, maxRounds: MAX_INPUT_REQUIRED_ROUNDS },
       },
     )
     this.transport = createTransport(config)
     this.resources = {
-      request: (request, exec) => this.requestResource(request, exec.signal),
+      request: (request, exec) => this.requestResource(request, exec.signal, exec.agent),
+    }
+
+    if (options.elicit !== undefined) {
+      const elicit = options.elicit
+      this.client.setRequestHandler('elicitation/create', async (request, ctx) =>
+        await elicit(request, ctx.mcpReq.signal, this.activeCallerAgent()))
     }
 
     this.client.onclose = () => {
@@ -139,6 +177,7 @@ export class McpConnection {
   private async runRequest<T>(
     signal: AbortSignal,
     description: string,
+    agent: Agent | undefined,
     run: (options: { signal: AbortSignal; timeout: number }) => Promise<T>,
   ): Promise<T> {
     if (this.currentStatus.state !== 'connected') {
@@ -154,6 +193,7 @@ export class McpConnection {
     const combined = AbortSignal.any([signal, timeoutSignal])
     const options = { signal: combined, timeout: timeoutMs }
 
+    this.activeAgents.push(agent)
     try {
       return await run(options)
     } catch (error) {
@@ -164,15 +204,39 @@ export class McpConnection {
         throw new Error(`mcp-client(${this.name}): ${description} timed out after ${timeoutMs} ms`, { cause: error })
       }
       throw new Error(`mcp-client(${this.name}): ${description} failed: ${describeError(error)}`, { cause: error })
+    } finally {
+      this.activeAgents.pop()
     }
+  }
+
+  /**
+   * The single calling agent of the active requests, used for legacy
+   * server-initiated elicitation (which carries no request correlation).
+   * Refuse to guess when concurrent requests belong to different agents.
+   */
+  private activeCallerAgent(): Agent | undefined {
+    const agents = new Map<Agent['id'], Agent>()
+    for (const agent of this.activeAgents) if (agent !== undefined) agents.set(agent.id, agent)
+    if (agents.size > 1) {
+      throw new Error(
+        `mcp-client(${this.name}): cannot attribute a legacy elicitation request because requests from `
+        + `${agents.size} different agents are in flight`,
+      )
+    }
+    return agents.values().next().value
   }
 
   /**
    * Forward one `tools/call`, combining the caller's cancellation with a
    * per-call timeout. Errors always name the server and upstream tool.
    */
-  async callTool(rawName: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
-    return await this.runRequest(signal, `tool "${rawName}"`, options =>
+  async callTool(
+    rawName: string,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+    agent?: Agent,
+  ): Promise<unknown> {
+    return await this.runRequest(signal, `tool "${rawName}"`, agent, options =>
       this.client.callTool({ name: rawName, arguments: args }, options))
   }
 
@@ -181,12 +245,16 @@ export class McpConnection {
    * semantics as a tool call. The SDK owns cursor paging; an explicit cursor
    * is passed through unchanged.
    */
-  private async requestResource(request: McpResourceRequest, signal: AbortSignal): Promise<ResourceResult> {
+  private async requestResource(
+    request: McpResourceRequest,
+    signal: AbortSignal,
+    agent?: Agent,
+  ): Promise<ResourceResult> {
     const label = request.method === 'resources/read'
       ? `resource request "${request.method}" for ${JSON.stringify(request.uri)}`
       : `resource request "${request.method}"`
 
-    return await this.runRequest(signal, label, async (options) => {
+    return await this.runRequest(signal, label, agent, async (options) => {
       const listable = this.client.getServerCapabilities()?.resources !== undefined
       switch (request.method) {
         case 'resources/list':
@@ -214,8 +282,8 @@ export class McpConnection {
   }
 
   /** List every prompt advertised by the server (the SDK aggregates pages). */
-  async listPrompts(signal: AbortSignal): Promise<ListPromptsResult['prompts']> {
-    return await this.runRequest(signal, 'prompt list request', async (options) => {
+  async listPrompts(signal: AbortSignal, agent?: Agent): Promise<ListPromptsResult['prompts']> {
+    return await this.runRequest(signal, 'prompt list request', agent, async (options) => {
       if (this.client.getServerCapabilities()?.prompts === undefined) return []
       return (await this.client.listPrompts(undefined, options)).prompts
     })
@@ -226,8 +294,9 @@ export class McpConnection {
     rawName: string,
     args: Record<string, string> | undefined,
     signal: AbortSignal,
+    agent?: Agent,
   ): Promise<GetPromptResult> {
-    return await this.runRequest(signal, `prompt ${JSON.stringify(rawName)}`, options =>
+    return await this.runRequest(signal, `prompt ${JSON.stringify(rawName)}`, agent, options =>
       this.client.getPrompt(
         { name: rawName, ...args === undefined ? {} : { arguments: args } },
         options,

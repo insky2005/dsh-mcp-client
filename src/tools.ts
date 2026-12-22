@@ -53,7 +53,7 @@ export function buildToolDefinitions(ctx: Context, options: ToolBridgeOptions): 
       outputSchema: tool.outputSchema,
       taskRequired: tool.execution?.taskSupport === 'required',
       call: (args: Record<string, unknown>, execution: ToolExecution) =>
-        connection.callTool(tool.name, args, execution.signal),
+        connection.callTool(tool.name, args, execution.signal, execution.agent),
     }))
   }
 

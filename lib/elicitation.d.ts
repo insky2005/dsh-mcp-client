@@ -1,0 +1,31 @@
+/**
+ * Map MCP elicitation requests onto DSH's user-questions service.
+ *
+ * MCP servers can ask for structured user input during a tool call (legacy
+ * `elicitation/create` requests and 2026-07-28 `input_required` results). We
+ * present the request's requestedSchema as DSH questions, wait for the user's
+ * answer, and translate that answer back into an MCP ElicitResult.
+ *
+ * Nothing here approves an elicitation automatically: missing required
+ * fields become a `decline` result, URL-mode requests are declined (v0.4 does
+ * not declare the URL capability), and transport abort/timeout errors propagate
+ * to fail the original request.
+ */
+import type { ElicitRequest, ElicitResult } from '@modelcontextprotocol/client';
+import type { Agent } from '@deepseek-ai/dsh-agent';
+import type { AskUserQuestionAnswer, AskUserQuestionItem } from '@deepseek-ai/dsh-user-questions';
+/** The slice of DSH's user-questions service this module needs. */
+export interface ElicitationQuestioner {
+    ask(request: {
+        questions: AskUserQuestionItem[];
+        agent?: Agent;
+        signal: AbortSignal;
+    }): Promise<AskUserQuestionAnswer>;
+}
+/**
+ * Convert one MCP elicitation request into a userQuestions flow and back into
+ * an MCP ElicitResult. Throws when the answer cannot be converted (for
+ * example a non-numeric answer to an integer field) or the question is
+ * aborted; both fail the original MCP request.
+ */
+export declare function answerElicitation(request: ElicitRequest, signal: AbortSignal, questioner: ElicitationQuestioner, agent?: Agent): Promise<ElicitResult>;

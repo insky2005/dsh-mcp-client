@@ -13,11 +13,25 @@
  * v0.3 adds prompt listing and retrieval for the `/mcp-prompt` command. Prompts
  * are conversation templates, not model tools, and are never registered on
  * `ctx.tools`.
+ *
+ * v0.4 declares the form-mode elicitation capability, routes legacy
+ * `elicitation/create` requests and 2026-07-28 `input_required` rounds through
+ * the SDK driver, and answers them with DSH's user-questions service.
  */
-import { type GetPromptResult, type ListPromptsResult, type Tool, type Transport } from '@modelcontextprotocol/client';
+import { type ElicitRequest, type ElicitResult, type GetPromptResult, type ListPromptsResult, type Tool, type Transport } from '@modelcontextprotocol/client';
+import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { McpResourceProvider } from '@deepseek-ai/dsh-mcp-resources';
 import type { ServerConfig } from './config.js';
 import type { ServerState } from './status.js';
+/** Optional callbacks supplied by the plugin context. */
+export interface McpConnectionOptions {
+    /**
+     * Answer one MCP elicitation form. When omitted, the client does not
+     * declare the elicitation capability and the SDK cannot fulfil
+     * `input_required` elicitation requests.
+     */
+    elicit?: (request: ElicitRequest, signal: AbortSignal, agent: Agent | undefined) => Promise<ElicitResult>;
+}
 /** Build the SDK transport for one resolved server config. */
 export declare function createTransport(config: ServerConfig): Transport;
 /**
@@ -34,7 +48,13 @@ export declare class McpConnection {
     private currentStatus;
     private closing;
     private closedByUs;
-    constructor(name: string, config: ServerConfig);
+    /**
+     * Caller agents of in-flight requests. A legacy (2025-era) server can send
+     * `elicitation/create` without a protocol-level link to the originating
+     * request, so an active context is the only attribution available there.
+     */
+    private readonly activeAgents;
+    constructor(name: string, config: ServerConfig, options?: McpConnectionOptions);
     /** Latest connection state, read by `/mcp-status`. */
     get status(): ServerState;
     /** Protocol revision negotiated by the SDK, when connected. */
@@ -50,10 +70,16 @@ export declare class McpConnection {
      */
     private runRequest;
     /**
+     * The single calling agent of the active requests, used for legacy
+     * server-initiated elicitation (which carries no request correlation).
+     * Refuse to guess when concurrent requests belong to different agents.
+     */
+    private activeCallerAgent;
+    /**
      * Forward one `tools/call`, combining the caller's cancellation with a
      * per-call timeout. Errors always name the server and upstream tool.
      */
-    callTool(rawName: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown>;
+    callTool(rawName: string, args: Record<string, unknown>, signal: AbortSignal, agent?: Agent): Promise<unknown>;
     /**
      * Run one resource operation with the same timeout and cancellation
      * semantics as a tool call. The SDK owns cursor paging; an explicit cursor
@@ -61,9 +87,9 @@ export declare class McpConnection {
      */
     private requestResource;
     /** List every prompt advertised by the server (the SDK aggregates pages). */
-    listPrompts(signal: AbortSignal): Promise<ListPromptsResult['prompts']>;
+    listPrompts(signal: AbortSignal, agent?: Agent): Promise<ListPromptsResult['prompts']>;
     /** Fetch one prompt, forwarding string arguments unchanged. */
-    getPrompt(rawName: string, args: Record<string, string> | undefined, signal: AbortSignal): Promise<GetPromptResult>;
+    getPrompt(rawName: string, args: Record<string, string> | undefined, signal: AbortSignal, agent?: Agent): Promise<GetPromptResult>;
     /** Close the SDK client (and, for stdio, its child process). Idempotent. */
     dispose(): Promise<void>;
 }

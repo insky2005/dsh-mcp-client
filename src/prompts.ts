@@ -154,7 +154,7 @@ export function createPromptCommand(options: PromptCommandOptions): CommandDefin
 
       try {
         if (input.prompt === undefined) {
-          return { kind: 'success', text: formatPromptList(input.server, await connection.listPrompts(invocation.signal)) }
+          return { kind: 'success', text: formatPromptList(input.server, await connection.listPrompts(invocation.signal, invocation.agent)) }
         }
 
         let args: Record<string, string> | undefined
@@ -166,7 +166,7 @@ export function createPromptCommand(options: PromptCommandOptions): CommandDefin
           }
         }
 
-        const result = await connection.getPrompt(input.prompt, args, invocation.signal)
+        const result = await connection.getPrompt(input.prompt, args, invocation.signal, invocation.agent)
         const message = createUserMessage({
           content: renderPromptMessages(input.server, input.prompt, result),
           source: {

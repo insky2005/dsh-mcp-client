@@ -12,18 +12,49 @@ import {
   McpServer,
   ResourceTemplate,
   createMcpHandler,
+  inputRequired,
+  inputResponse,
   legacyStatelessFallback,
   type McpServerFactory,
 } from '@modelcontextprotocol/server'
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
 
-export const FAKE_TOOL_NAMES = ['echo', 'add', 'fail', 'slow', 'dotted.name', 'structured', 'pid'] as const
+export const FAKE_TOOL_NAMES = ['echo', 'add', 'fail', 'slow', 'dotted.name', 'structured', 'pid', 'elicit_form', 'elicit_twice', 'elicit_loop'] as const
 export const FAKE_RESOURCE_URIS = ['note://welcome', 'blob://tiny', 'broken://resource', 'slow://wait'] as const
 export const FAKE_RESOURCE_TEMPLATE = 'greeting://{name}'
 export const FAKE_PROMPT_NAMES = ['greeting', 'multi', 'rich'] as const
 
 const TINY_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+
+const ELICIT_FORM_SCHEMA = {
+  type: 'object',
+  properties: {
+    name: { type: 'string', title: 'Your name', description: 'Name to greet' },
+    count: { type: 'integer', title: 'Count', minimum: 1, maximum: 10 },
+    color: { type: 'string', title: 'Color', enum: ['red', 'blue'], enumNames: ['Red', 'Blue'] },
+    approved: { type: 'boolean', title: 'Approved' },
+    tags: { type: 'array', title: 'Tags', items: { type: 'string', enum: ['a', 'b', 'c'] } },
+    comment: { type: 'string', title: 'Comment', description: 'Optional comment' },
+  },
+  required: ['name', 'count', 'color', 'approved'],
+}
+
+const ELICIT_CONFIRM_SCHEMA = {
+  type: 'object',
+  properties: {
+    confirm: { type: 'boolean', title: 'Confirm' },
+  },
+  required: ['confirm'],
+}
+
+const ELICIT_VALUE_SCHEMA = {
+  type: 'object',
+  properties: {
+    value: { type: 'string', title: 'Value' },
+  },
+  required: ['value'],
+}
 
 export interface FakeServerOptions {
   /** Register no tools at all (the server still advertises the tools capability). */
@@ -214,6 +245,118 @@ export function createFakeServer(options: FakeServerOptions = {}): McpServer {
       content: [{ type: 'text', text: JSON.stringify(structuredContent) }],
       structuredContent,
     }
+  })
+
+  server.registerTool('elicit_form', {
+    description: 'Request structured input from the user with MCP elicitation.',
+  }, async (ctx) => {
+    if (ctx.mcpReq.envelope !== undefined) {
+      if (ctx.mcpReq.inputResponses === undefined) {
+        return inputRequired({
+          inputRequests: {
+            form: inputRequired.elicit({
+              message: 'Please fill in the form.',
+              requestedSchema: ELICIT_FORM_SCHEMA as never,
+            }),
+          },
+          requestState: 'stage=form',
+        })
+      }
+      const view = inputResponse(ctx.mcpReq.inputResponses, 'form')
+      return {
+        content: [{
+          type: 'text' as const,
+          text: JSON.stringify({ state: ctx.mcpReq.requestState(), view }),
+        }],
+      }
+    }
+
+    const result = await ctx.mcpReq.elicitInput({
+      message: 'Please fill in the form.',
+      requestedSchema: ELICIT_FORM_SCHEMA as never,
+    })
+    return { content: [{ type: 'text' as const, text: JSON.stringify(result) }] }
+  })
+
+  server.registerTool('elicit_twice', {
+    description: 'Request two sequential elicitations across two MRTR rounds.',
+  }, async (ctx) => {
+    if (ctx.mcpReq.envelope === undefined) {
+      const first = await ctx.mcpReq.elicitInput({
+        message: 'First confirmation:',
+        requestedSchema: ELICIT_CONFIRM_SCHEMA as never,
+      })
+      if (first.action !== 'accept') {
+        return { content: [{ type: 'text' as const, text: JSON.stringify({ first }) }] }
+      }
+      const second = await ctx.mcpReq.elicitInput({
+        message: 'Second value:',
+        requestedSchema: ELICIT_VALUE_SCHEMA as never,
+      })
+      return { content: [{ type: 'text' as const, text: JSON.stringify({ first, second }) }] }
+    }
+
+    const rawState = ctx.mcpReq.requestState<string>()
+    const responses = ctx.mcpReq.inputResponses
+
+    if (rawState === undefined) {
+      return inputRequired({
+        inputRequests: {
+          first: inputRequired.elicit({
+            message: 'First confirmation:',
+            requestedSchema: ELICIT_CONFIRM_SCHEMA as never,
+          }),
+        },
+        requestState: JSON.stringify({ stage: 1 }),
+      })
+    }
+
+    const state = JSON.parse(rawState) as { stage: number; first?: unknown }
+    if (state.stage === 1) {
+      const view = inputResponse(responses, 'first')
+      if (view.kind !== 'elicit' || view.action !== 'accept') {
+        return { content: [{ type: 'text' as const, text: JSON.stringify({ stage: 'stopped', first: view }) }] }
+      }
+      return inputRequired({
+        inputRequests: {
+          second: inputRequired.elicit({
+            message: 'Second value:',
+            requestedSchema: ELICIT_VALUE_SCHEMA as never,
+          }),
+        },
+        requestState: JSON.stringify({ stage: 2, first: view.content }),
+      })
+    }
+
+    const second = inputResponse(responses, 'second')
+    return {
+      content: [{
+        type: 'text' as const,
+        text: JSON.stringify({ first: state.first, second }),
+      }],
+    }
+  })
+
+  server.registerTool('elicit_loop', {
+    description: 'Always returns input_required so the client round cap can be tested.',
+  }, async (ctx) => {
+    if (ctx.mcpReq.envelope !== undefined) {
+      return inputRequired({
+        inputRequests: {
+          again: inputRequired.elicit({
+            message: 'Confirm again.',
+            requestedSchema: ELICIT_CONFIRM_SCHEMA as never,
+          }),
+        },
+        requestState: 'loop',
+      })
+    }
+
+    const result = await ctx.mcpReq.elicitInput({
+      message: 'Confirm again.',
+      requestedSchema: ELICIT_CONFIRM_SCHEMA as never,
+    })
+    return { content: [{ type: 'text' as const, text: JSON.stringify(result) }] }
   })
 
   return server

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { apply, publicToolName } from '../src/index.js'
 import { Config as ConfigSchema, type Config as ConfigShape, type ServerConfig } from '../src/config.js'
 import { McpConnection } from '../src/connection.js'
+import { answerElicitation } from '../src/elicitation.js'
 import {
   FAKE_PROMPT_NAMES,
   FAKE_RESOURCE_TEMPLATE,
@@ -11,6 +12,7 @@ import {
   startFakeHttpServer,
   type FakeHttpServer,
 } from './fake-server.js'
+import type { AskUserQuestionAnswer, AskUserQuestionRequest } from '@deepseek-ai/dsh-user-questions'
 import { createTestContext, textOf, type TestContext } from './context.js'
 
 const FAKE = fileURLToPath(new URL('./fake-server.ts', import.meta.url))
@@ -65,6 +67,36 @@ async function waitUntil(check: () => boolean, timeoutMs: number): Promise<void>
     await new Promise(resolve => setTimeout(resolve, 25))
   }
   throw new Error('condition did not become true in time')
+}
+
+function createUserQuestionsService(
+  respond: (request: AskUserQuestionRequest) => AskUserQuestionAnswer | Promise<AskUserQuestionAnswer>,
+): { requests: AskUserQuestionRequest[]; service: { ask(request: AskUserQuestionRequest): Promise<AskUserQuestionAnswer> } } {
+  const requests: AskUserQuestionRequest[] = []
+  return {
+    requests,
+    service: {
+      async ask(request: AskUserQuestionRequest): Promise<AskUserQuestionAnswer> {
+        requests.push(request)
+        return await respond(request)
+      },
+    },
+  }
+}
+
+const TEST_AGENT = { id: 'test-agent' } as const
+
+function elicitFormAnswers(): AskUserQuestionAnswer {
+  return {
+    answers: [
+      { id: 'name', selected: [], custom: 'Ada' },
+      { id: 'count', selected: [], custom: '3' },
+      { id: 'color', selected: ['Blue'] },
+      { id: 'approved', selected: ['Yes'] },
+      { id: 'tags', selected: ['b', 'c'] },
+      { id: 'comment', selected: [], custom: 'looks good' },
+    ],
+  }
 }
 
 interface QueuedPromptMessage {
@@ -620,6 +652,206 @@ describe('prompts', () => {
       await h.dispose()
     }
     expect(h.commands.has('mcp-prompt')).toBe(false)
+  }, 30_000)
+})
+
+describe('elicitation', () => {
+  it('answers a 2026-07-28 input_required form elicitation through userQuestions', async () => {
+    const questions = createUserQuestionsService(() => elicitFormAnswers())
+    const h = createTestContext({ userQuestions: questions.service, agent: TEST_AGENT })
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('modern') }))
+    try {
+      const value = await h.invoke('mcp__demo__elicit_form')
+      expect(questions.requests).toHaveLength(1)
+
+      const request = questions.requests[0]!
+      expect(request.agent).toBe(TEST_AGENT)
+      expect(request.signal).toBeInstanceOf(AbortSignal)
+      expect(request.questions.map(question => question.id)).toEqual([
+        'name', 'count', 'color', 'approved', 'tags', 'comment',
+      ])
+
+      const byId = new Map(request.questions.map(question => [question.id, question]))
+      expect(byId.get('name')!.question).toContain('Please fill in the form.')
+      expect(byId.get('name')!.question).toContain('Your name')
+      expect(byId.get('name')!.detail).toBe('Name to greet')
+      expect(byId.get('count')!.question).toContain('Count')
+      expect(byId.get('count')!.options).toBeUndefined()
+      expect(byId.get('color')!.options).toEqual([{ label: 'Red' }, { label: 'Blue' }])
+      expect(byId.get('approved')!.options).toEqual([{ label: 'Yes' }, { label: 'No' }])
+      expect(byId.get('tags')!.multiSelect).toBe(true)
+      expect(byId.get('tags')!.options).toEqual([{ label: 'a' }, { label: 'b' }, { label: 'c' }])
+      expect(byId.get('tags')!.question).toContain('(optional)')
+      expect(byId.get('comment')!.question).toContain('(optional)')
+
+      const parsed = JSON.parse(textOf(value)) as {
+        state: string
+        view: { kind: string; action: string; content: Record<string, unknown> }
+      }
+      expect(parsed.state).toBe('stage=form')
+      expect(parsed.view.kind).toBe('elicit')
+      expect(parsed.view.action).toBe('accept')
+      expect(parsed.view.content).toEqual({
+        name: 'Ada',
+        count: 3,
+        color: 'blue',
+        approved: true,
+        tags: ['b', 'c'],
+        comment: 'looks good',
+      })
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('declines instead of accepting when a required form field is unanswered', async () => {
+    const questions = createUserQuestionsService(() => ({ answers: [] }))
+    const h = createTestContext({ userQuestions: questions.service, agent: TEST_AGENT })
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('modern') }))
+    try {
+      const value = await h.invoke('mcp__demo__elicit_form')
+      const parsed = JSON.parse(textOf(value)) as { view: { kind: string; action: string } }
+      expect(parsed.view.kind).toBe('elicit')
+      expect(parsed.view.action).toBe('decline')
+      expect(questions.requests).toHaveLength(1)
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('answers a legacy 2025 elicitation/create request through the same question flow', async () => {
+    const questions = createUserQuestionsService(() => elicitFormAnswers())
+    const h = createTestContext({ userQuestions: questions.service, agent: TEST_AGENT })
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy') }))
+    try {
+      const value = await h.invoke('mcp__demo__elicit_form')
+      const result = JSON.parse(textOf(value)) as { action: string; content: Record<string, unknown> }
+      expect(result.action).toBe('accept')
+      expect(result.content).toEqual({
+        name: 'Ada',
+        count: 3,
+        color: 'blue',
+        approved: true,
+        tags: ['b', 'c'],
+        comment: 'looks good',
+      })
+      expect(questions.requests).toHaveLength(1)
+      expect(questions.requests[0]!.questions).toHaveLength(6)
+      expect(questions.requests[0]!.agent).toBe(TEST_AGENT)
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('runs two successful MRTR rounds and preserves requestState across them', async () => {
+    let round = 0
+    const questions = createUserQuestionsService(() => {
+      round += 1
+      return round === 1
+        ? { answers: [{ id: 'confirm', selected: ['Yes'] }] }
+        : { answers: [{ id: 'value', selected: [], custom: 'round-two' }] }
+    })
+    const h = createTestContext({ userQuestions: questions.service, agent: TEST_AGENT })
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('modern') }))
+    try {
+      const value = await h.invoke('mcp__demo__elicit_twice')
+      expect(questions.requests).toHaveLength(2)
+      expect(questions.requests[0]!.questions[0]!.id).toBe('confirm')
+      expect(questions.requests[1]!.questions[0]!.id).toBe('value')
+
+      const parsed = JSON.parse(textOf(value)) as {
+        first: { confirm?: boolean }
+        second: { kind: string; action: string; content?: Record<string, unknown> }
+      }
+      expect(parsed.first.confirm).toBe(true)
+      expect(parsed.second.kind).toBe('elicit')
+      expect(parsed.second.action).toBe('accept')
+      expect(parsed.second.content).toEqual({ value: 'round-two' })
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('stops an input_required loop at the SDK round cap', async () => {
+    const questions = createUserQuestionsService(() => ({
+      answers: [{ id: 'confirm', selected: ['Yes'] }],
+    }))
+    const h = createTestContext({ userQuestions: questions.service, agent: TEST_AGENT })
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('modern') }))
+    try {
+      const error = await h.invoke('mcp__demo__elicit_loop').then(
+        () => { throw new Error('expected the round cap to fail the call') },
+        (reason: unknown) => reason as Error,
+      )
+      expect(error.message).toContain('after 10 rounds')
+      expect(questions.requests).toHaveLength(10)
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('declines URL-mode elicitation without asking the user or claiming URL support', async () => {
+    let asked = false
+    const result = await answerElicitation(
+      {
+        method: 'elicitation/create',
+        params: { mode: 'url', message: 'Open a page', elicitationId: 'e1', url: 'https://example.test' },
+      } as never,
+      new AbortController().signal,
+      {
+        ask: async () => {
+          asked = true
+          return { answers: [] }
+        },
+      },
+    )
+    expect(result).toEqual({ action: 'decline' })
+    expect(asked).toBe(false)
+  })
+
+  it('times out and cancels an elicitation that is waiting for a user answer', async () => {
+    const waitForAbort = (request: AskUserQuestionRequest): Promise<AskUserQuestionAnswer> =>
+      new Promise((_resolve, reject) => {
+        const signal = request.signal
+        if (signal === undefined) {
+          reject(new Error('test: question request has no signal'))
+          return
+        }
+        if (signal.aborted) {
+          reject(new Error('test: question request was already aborted'))
+          return
+        }
+        signal.addEventListener('abort', () => reject(new Error('test: question aborted')), { once: true })
+      })
+
+    const timeoutQuestions = createUserQuestionsService(waitForAbort)
+    const timedOut = createTestContext({ userQuestions: timeoutQuestions.service, agent: TEST_AGENT })
+    await apply(timedOut.ctx, resolveConfig({ demo: stdioConfig('modern', { toolCallTimeoutMs: 150 }) }))
+    try {
+      const start = Date.now()
+      const error = await timedOut.invoke('mcp__demo__elicit_form').then(
+        () => { throw new Error('expected timeout to reject') },
+        (reason: unknown) => reason as Error,
+      )
+      expect(error.message).toContain('timed out after 150 ms')
+      expect(Date.now() - start).toBeLessThan(2000)
+      expect(timeoutQuestions.requests).toHaveLength(1)
+      expect(textOf(await timedOut.invoke('mcp__demo__echo', { text: 'after-timeout' }))).toBe('echo:after-timeout')
+    } finally {
+      await timedOut.dispose()
+    }
+
+    const cancelQuestions = createUserQuestionsService(waitForAbort)
+    const cancelled = createTestContext({ userQuestions: cancelQuestions.service, agent: TEST_AGENT })
+    await apply(cancelled.ctx, resolveConfig({ demo: stdioConfig('modern') }))
+    try {
+      const controller = new AbortController()
+      const pending = cancelled.invoke('mcp__demo__elicit_form', {}, controller.signal)
+      setTimeout(() => controller.abort(new Error('test cancelled')), 30)
+      await expect(pending).rejects.toThrow(/was cancelled/)
+    } finally {
+      await cancelled.dispose()
+    }
   }, 30_000)
 })
 

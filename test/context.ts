@@ -1,0 +1,99 @@
+/**
+ * Minimal fake Cordis context for exercising `apply()` without booting a whole
+ * DSH profile. It implements exactly the ctx surface this plugin uses:
+ * effect-owned cleanup, the tool registry, the command registry, logger, and
+ * the optional read-only `mcpManager` lookup.
+ */
+import type { Context } from '@deepseek-ai/cordis'
+import type { CommandDefinition } from '@deepseek-ai/dsh-commands'
+import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
+
+export interface FakeManagerView {
+  name: string
+  configured?: boolean
+  status?: unknown
+}
+
+export interface TestContextOptions {
+  manager?: { list(): FakeManagerView[] } | undefined
+}
+
+export interface TestContext {
+  ctx: Context
+  tools: Map<string, ToolDefinition>
+  commands: Map<string, CommandDefinition>
+  warnings: string[]
+  dispose(): Promise<void>
+  invoke(name: string, args?: unknown, signal?: AbortSignal): Promise<unknown>
+}
+
+export function createTestContext(options: TestContextOptions = {}): TestContext {
+  const tools = new Map<string, ToolDefinition>()
+  const commands = new Map<string, CommandDefinition>()
+  const cleanups: Array<() => unknown> = []
+  const warnings: string[] = []
+
+  const logger = {
+    warn: (...args: unknown[]) => { warnings.push(args.map(String).join(' ')) },
+    info: () => undefined,
+    debug: () => undefined,
+    error: (...args: unknown[]) => { warnings.push(args.map(String).join(' ')) },
+  }
+
+  const ctx = {
+    logger,
+    effect(execute: () => unknown, _label?: string) {
+      const result = execute()
+      if (typeof result === 'function') cleanups.push(result as () => unknown)
+      return result
+    },
+    tools: {
+      get: (name: string) => tools.get(name),
+      getAll: () => [...tools.values()],
+      register(definition: ToolDefinition) {
+        if (tools.has(definition.name)) throw new Error(`tool "${definition.name}" is already registered`)
+        tools.set(definition.name, definition)
+        return () => {
+          if (tools.get(definition.name) === definition) tools.delete(definition.name)
+        }
+      },
+    },
+    commands: {
+      register(definition: CommandDefinition) {
+        if (commands.has(definition.name)) throw new Error(`command "${definition.name}" is already registered`)
+        commands.set(definition.name, definition)
+        return () => {
+          if (commands.get(definition.name) === definition) commands.delete(definition.name)
+        }
+      },
+    },
+    get(name: string) {
+      if (name === 'mcpManager') return options.manager
+      return undefined
+    },
+  } as unknown as Context
+
+  return {
+    ctx,
+    tools,
+    commands,
+    warnings,
+    async dispose() {
+      while (cleanups.length > 0) {
+        const cleanup = cleanups.pop()!
+        await cleanup()
+      }
+    },
+    async invoke(name, args = {}, signal = new AbortController().signal) {
+      const definition = tools.get(name)
+      if (definition === undefined) throw new Error(`test tool "${name}" is not registered`)
+      return await definition.execute(args, { signal } as ToolRunContext)
+    },
+  }
+}
+
+/** Extract the text blocks of a canonical MCP tool value. */
+export function textOf(value: unknown): string {
+  const content = (value as { content?: Array<{ type?: string; text?: string }> }).content ?? []
+  return content.filter(block => block.type === 'text').map(block => block.text ?? '').join('\n')
+}

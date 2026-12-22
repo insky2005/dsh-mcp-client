@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Independent MCP client",
+    "description": "Connects external MCP servers over stdio or Streamable HTTP and exposes their tools to the model as mcp__<server>__<tool>. Add servers under config.servers; run /mcp-status to see each connection's state and tool count. v0.1 supports tools only. A server name already owned by the built-in MCP manager is skipped with a conflict notice. No OAuth, automatic reconnect, resources, prompts, or elicitation in this version."
+  }
+}

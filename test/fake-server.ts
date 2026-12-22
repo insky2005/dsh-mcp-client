@@ -1,0 +1,207 @@
+/**
+ * Fake MCP servers built with the official `@modelcontextprotocol/server`
+ * SDK, used by the tests and by manual local verification.
+ *
+ * CLI:
+ *   node test/fake-server.ts modern   # 2026-07-28-capable stdio server
+ *   node test/fake-server.ts legacy   # legacy 2025 handshake stdio server
+ */
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { pathToFileURL } from 'node:url'
+import {
+  McpServer,
+  createMcpHandler,
+  legacyStatelessFallback,
+  type McpServerFactory,
+} from '@modelcontextprotocol/server'
+import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio'
+import { z } from 'zod'
+
+export const FAKE_TOOL_NAMES = ['echo', 'add', 'fail', 'slow', 'dotted.name', 'structured', 'pid'] as const
+
+export interface FakeServerOptions {
+  /** Register no tools at all (the server still advertises the tools capability). */
+  empty?: boolean
+}
+
+/** Create a fresh fake MCP server with a small, deterministic tool set. */
+export function createFakeServer(options: FakeServerOptions = {}): McpServer {
+  const server = new McpServer(
+    { name: 'dsh-mcp-client-fake', version: '1.0.0' },
+    { capabilities: { tools: {} } },
+  )
+
+  if (options.empty === true) return server
+
+  server.registerTool('echo', {
+    description: 'Echo the given text back.',
+    inputSchema: z.object({ text: z.string() }),
+  }, async ({ text }) => ({
+    content: [{ type: 'text', text: `echo:${text}` }],
+  }))
+
+  server.registerTool('add', {
+    description: 'Add two numbers.',
+    inputSchema: z.object({ a: z.number(), b: z.number() }),
+  }, async ({ a, b }) => ({
+    content: [{ type: 'text', text: String(a + b) }],
+  }))
+
+  server.registerTool('pid', {
+    description: 'Return the server process id.',
+  }, async () => ({
+    content: [{ type: 'text', text: String(process.pid) }],
+  }))
+
+  server.registerTool('fail', {
+    description: 'Always return an MCP isError result.',
+  }, async () => ({
+    content: [{ type: 'text', text: 'intentional tool failure' }],
+    isError: true,
+  }))
+
+  server.registerTool('slow', {
+    description: 'Sleep for the requested number of milliseconds, honouring cancellation.',
+    inputSchema: z.object({ ms: z.number() }),
+  }, async ({ ms }, ctx) => {
+    await new Promise<void>((resolve, reject) => {
+      if (ctx.mcpReq.signal.aborted) {
+        reject(new Error('server-side cancellation'))
+        return
+      }
+      const timer = setTimeout(resolve, ms)
+      ctx.mcpReq.signal.addEventListener('abort', () => {
+        clearTimeout(timer)
+        reject(new Error('server-side cancellation'))
+      }, { once: true })
+    })
+    return { content: [{ type: 'text', text: `slept ${ms}ms` }] }
+  })
+
+  // Deliberately contains a character that is illegal in a DSH tool name.
+  server.registerTool('dotted.name', {
+    description: 'A tool whose upstream name needs normalisation.',
+    inputSchema: z.object({ value: z.string() }),
+  }, async ({ value }) => ({
+    content: [{ type: 'text', text: `dotted:${value}` }],
+  }))
+
+  server.registerTool('structured', {
+    description: 'Return both text content and structured content.',
+    inputSchema: z.object({ value: z.number() }),
+    outputSchema: z.object({ double: z.number() }),
+  }, async ({ value }) => {
+    const structuredContent = { double: value * 2 }
+    return {
+      content: [{ type: 'text', text: JSON.stringify(structuredContent) }],
+      structuredContent,
+    }
+  })
+
+  return server
+}
+
+const factory: McpServerFactory = () => createFakeServer()
+
+/** Run a stdio server: modern-only (`2026-07-28`) or legacy handshake. */
+export async function runStdioServer(mode: 'modern' | 'legacy', options: FakeServerOptions = {}): Promise<void> {
+  if (mode === 'modern') {
+    // reject legacy openings, forcing the client's versionNegotiation:auto
+    // probe to select the modern era.
+    serveStdio(() => createFakeServer(options), { legacy: 'reject' })
+    return
+  }
+  const server = createFakeServer(options)
+  await server.connect(new StdioServerTransport())
+}
+
+export interface FakeHttpServer {
+  url: string
+  close(): Promise<void>
+}
+
+/** Translate a web-standard fetch handler into a Node HTTP server. */
+function serveFetch(handler: (request: Request) => Promise<Response>): Promise<FakeHttpServer> {
+  return new Promise((resolve, reject) => {
+    const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+      void (async () => {
+        try {
+          const chunks: Buffer[] = []
+          for await (const chunk of req) chunks.push(Buffer.from(chunk as Uint8Array))
+          const method = req.method ?? 'GET'
+          const headers = new Headers()
+          for (const [name, value] of Object.entries(req.headers)) {
+            if (value === undefined) continue
+            if (Array.isArray(value)) for (const item of value) headers.append(name, item)
+            else headers.set(name, value)
+          }
+
+          const host = req.headers.host ?? '127.0.0.1'
+          const request = new Request(`http://${host}${req.url ?? '/'}`, {
+            method,
+            headers,
+            body: method === 'GET' || method === 'HEAD' ? undefined : Buffer.concat(chunks),
+          })
+
+          const response = await handler(request)
+          res.statusCode = response.status
+          response.headers.forEach((value, name) => res.setHeader(name, value))
+          if (response.body !== null) {
+            for await (const chunk of response.body) res.write(Buffer.from(chunk as Uint8Array))
+          }
+          res.end()
+        } catch (error) {
+          res.statusCode = 500
+          res.end(String(error))
+        }
+      })()
+    })
+
+    server.on('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      const port = typeof address === 'object' && address !== null ? address.port : 0
+      resolve({
+        url: `http://127.0.0.1:${port}/mcp`,
+        close: async () => {
+          server.closeAllConnections()
+          await new Promise<void>((done) => server.close(() => done()))
+        },
+      })
+    })
+  })
+}
+
+/**
+ * Start a fake Streamable HTTP MCP endpoint.
+ * - `modern`: `createMcpHandler` (2026-07-28, with a legacy stateless fallback)
+ * - `legacy`: the 2025-era stateless fallback only
+ * - `unauthorized`: always answers HTTP 401
+ */
+export async function startFakeHttpServer(mode: 'modern' | 'legacy' | 'unauthorized' = 'modern'): Promise<FakeHttpServer> {
+  if (mode === 'unauthorized') {
+    return await serveFetch(async () => new Response('Unauthorized', {
+      status: 401,
+      headers: { 'www-authenticate': 'Bearer realm="fake"' },
+    }))
+  }
+
+  if (mode === 'modern') {
+    const mcp = createMcpHandler(factory, { legacy: 'stateless' })
+    const started = await serveFetch(request => mcp.fetch(request))
+    return {
+      ...started,
+      close: async () => {
+        await mcp.close()
+        await started.close()
+      },
+    }
+  }
+
+  return await serveFetch(legacyStatelessFallback(factory))
+}
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const mode = process.argv[2] === 'legacy' ? 'legacy' : 'modern'
+  await runStdioServer(mode, { empty: process.argv.includes('empty') })
+}

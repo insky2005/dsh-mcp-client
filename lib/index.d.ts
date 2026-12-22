@@ -1,0 +1,29 @@
+/**
+ * Independent DSH MCP client bundle (`@insky2005/dsh-mcp-client`).
+ *
+ * One plugin instance reads `config.servers` and owns one official MCP SDK
+ * connection per entry. It registers every discovered server tool on
+ * `ctx.tools` under `mcp__<serverName>__<rawName>`, exposes `/mcp-status`,
+ * and tears all of it down through Cordis effects.
+ *
+ * v0.1 scope: tools + `/mcp-status`, stdio and Streamable HTTP. No reconnect,
+ * OAuth, credential templates, resources, prompts, elicitation or tasks.
+ */
+import type { Context } from '@deepseek-ai/cordis';
+import { Config } from './config.js';
+export { Config };
+export { publicToolName } from './naming.js';
+export { McpConnection } from './connection.js';
+export type { Config as McpClientConfig, ServerConfig, StdioServerConfig, StreamableHttpServerConfig } from './config.js';
+export type { ServerState, ServerStatusEntry } from './status.js';
+export type { ToolBridgeOptions } from './tools.js';
+/** Cordis plugin name used by loader diagnostics. */
+export declare const name = "insky2005-dsh-mcp-client";
+/** Services required by this plugin. `mcpManager` is looked up optionally. */
+export declare const inject: string[];
+/**
+ * Connect every configured server, register its tools, and expose
+ * `/mcp-status`. One server's failure or conflict is recorded in its
+ * status only; it never rejects activation or affects the other servers.
+ */
+export declare function apply(ctx: Context, config: Config): Promise<void>;

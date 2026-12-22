@@ -1,0 +1,370 @@
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+import { apply, publicToolName } from '../src/index.js'
+import { Config as ConfigSchema, type Config as ConfigShape, type ServerConfig } from '../src/config.js'
+import { McpConnection } from '../src/connection.js'
+import {
+  FAKE_TOOL_NAMES,
+  startFakeHttpServer,
+  type FakeHttpServer,
+} from './fake-server.js'
+import { createTestContext, textOf, type TestContext } from './context.js'
+
+const FAKE = fileURLToPath(new URL('./fake-server.ts', import.meta.url))
+
+type SchemaResult = { value?: ConfigShape; issues?: Array<{ message: string }> }
+
+function resolveConfig(servers: Record<string, unknown>): ConfigShape {
+  const result = (ConfigSchema as unknown as {
+    '~standard': { validate(value: unknown): SchemaResult }
+  })['~standard'].validate({ servers })
+  if (result.issues !== undefined) {
+    throw new Error(result.issues.map(issue => issue.message).join('\n'))
+  }
+  return result.value!
+}
+
+function stdioConfig(mode: 'legacy' | 'modern' = 'legacy', extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    transport: 'stdio',
+    command: process.execPath,
+    args: [FAKE, mode],
+    toolCallTimeoutMs: 10_000,
+    ...extra,
+  }
+}
+
+function httpConfig(url: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return { transport: 'streamable-http', url, toolCallTimeoutMs: 10_000, ...extra }
+}
+
+async function statusText(harness: TestContext): Promise<string> {
+  const definition = harness.commands.get('mcp-status')
+  if (definition === undefined) throw new Error('/mcp-status is not registered')
+  const result = await definition.handler({} as never)
+  if (result.kind !== 'success') throw new Error(`/mcp-status failed: ${result.text}`)
+  return result.text ?? ''
+}
+
+async function withHttpServer<T>(mode: 'modern' | 'legacy' | 'unauthorized', body: (server: FakeHttpServer) => Promise<T>): Promise<T> {
+  const server = await startFakeHttpServer(mode)
+  try {
+    return await body(server)
+  } finally {
+    await server.close()
+  }
+}
+
+async function waitUntil(check: () => boolean, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (check()) return
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  throw new Error('condition did not become true in time')
+}
+
+describe('stdio server', () => {
+  it('connects, lists tools under mcp__ names, calls them, and handles isError', async () => {
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy') }))
+    try {
+      expect(await statusText(h)).toContain(`demo: connected, ${FAKE_TOOL_NAMES.length} tools`)
+
+      expect(h.tools.has('mcp__demo__echo')).toBe(true)
+      expect(h.tools.has('mcp__demo__dotted_name')).toBe(false)
+      expect(h.tools.has(publicToolName('demo', 'dotted.name'))).toBe(true)
+
+      const echoed = await h.invoke('mcp__demo__echo', { text: 'hello' })
+      expect(textOf(echoed)).toBe('echo:hello')
+
+      const structured = await h.invoke('mcp__demo__structured', { value: 21 })
+      expect(structured).toMatchObject({ structuredContent: { double: 42 } })
+
+      const failed = await h.invoke('mcp__demo__fail').then(
+        () => new Error('expected the isError result to reject'),
+        (error: unknown) => error as Error & { code?: string },
+      )
+      expect(failed.message).toContain('intentional tool failure')
+      expect(failed.code).toBe('MCP_TOOL_ERROR')
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('negotiates 2026-07-28 with a modern-only stdio server and 2025-11-25 with a legacy server', async () => {
+    const modern = new McpConnection('modern', resolveConfig({ modern: stdioConfig('modern') }).servers.modern as ServerConfig)
+    try {
+      const tools = await modern.connect()
+      expect(tools).toHaveLength(FAKE_TOOL_NAMES.length)
+      expect(modern.protocolVersion).toBe('2026-07-28')
+    } finally {
+      await modern.dispose()
+    }
+
+    const legacy = new McpConnection('legacy', resolveConfig({ legacy: stdioConfig('legacy') }).servers.legacy as ServerConfig)
+    try {
+      await legacy.connect()
+      expect(legacy.protocolVersion).toBe('2025-11-25')
+    } finally {
+      await legacy.dispose()
+    }
+  }, 30_000)
+
+  it('handles a server whose tool list is empty', async () => {
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({
+      empty: { ...stdioConfig('legacy'), args: [FAKE, 'legacy', 'empty'] },
+    }))
+    try {
+      expect(await statusText(h)).toContain('empty: connected, 0 tools')
+      expect(h.tools.size).toBe(0)
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+})
+
+describe('streamable-http server', () => {
+  it('connects a modern HTTP endpoint and calls its tools', async () => {
+    await withHttpServer('modern', async (server) => {
+      const h = createTestContext()
+      await apply(h.ctx, resolveConfig({ remote: httpConfig(server.url) }))
+      try {
+        expect(await statusText(h)).toContain(`remote: connected, ${FAKE_TOOL_NAMES.length} tools`)
+        const value = await h.invoke('mcp__remote__echo', { text: 'remote' })
+        expect(textOf(value)).toBe('echo:remote')
+      } finally {
+        await h.dispose()
+      }
+    })
+  }, 30_000)
+
+  it('negotiates 2026-07-28 over modern HTTP and still connects a 2025 HTTP server', async () => {
+    await withHttpServer('modern', async (server) => {
+      const connection = new McpConnection('remote', resolveConfig({ remote: httpConfig(server.url) }).servers.remote as ServerConfig)
+      try {
+        await connection.connect()
+        expect(connection.protocolVersion).toBe('2026-07-28')
+      } finally {
+        await connection.dispose()
+      }
+    })
+
+    await withHttpServer('legacy', async (server) => {
+      const h = createTestContext()
+      await apply(h.ctx, resolveConfig({ remote: httpConfig(server.url) }))
+      try {
+        expect(await statusText(h)).toContain(`remote: connected, ${FAKE_TOOL_NAMES.length} tools`)
+        const value = await h.invoke('mcp__remote__add', { a: 2, b: 3 })
+        expect(textOf(value)).toBe('5')
+      } finally {
+        await h.dispose()
+      }
+    })
+  }, 30_000)
+
+  it('surfaces a 401 as a readable failed status without breaking activation', async () => {
+    await withHttpServer('unauthorized', async (server) => {
+      const h = createTestContext()
+      await apply(h.ctx, resolveConfig({ remote: httpConfig(server.url) }))
+      try {
+        const text = await statusText(h)
+        expect(text).toMatch(/^remote: failed: /m)
+        expect(text).toMatch(/401|Unauthorized|unauthorized/i)
+        expect(h.tools.size).toBe(0)
+      } finally {
+        await h.dispose()
+      }
+    })
+  }, 30_000)
+
+  it('keeps other servers working when one HTTP endpoint is unreachable', async () => {
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({
+      down: httpConfig('http://127.0.0.1:1/mcp'),
+      demo: stdioConfig('legacy'),
+    }))
+    try {
+      const text = await statusText(h)
+      expect(text).toMatch(/^down: failed: .+/m)
+      expect(text).toContain(`demo: connected, ${FAKE_TOOL_NAMES.length} tools`)
+      expect([...h.tools.keys()].every(name => name.startsWith('mcp__demo__'))).toBe(true)
+      expect(textOf(await h.invoke('mcp__demo__echo', { text: 'still alive' }))).toBe('echo:still alive')
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+})
+
+describe('mixed transports', () => {
+  it('runs a stdio server and a streamable-http server side by side', async () => {
+    await withHttpServer('modern', async (server) => {
+      const h = createTestContext()
+      await apply(h.ctx, resolveConfig({
+        local: stdioConfig('legacy'),
+        remote: httpConfig(server.url),
+      }))
+      try {
+        const text = await statusText(h)
+        expect(text).toContain(`local: connected, ${FAKE_TOOL_NAMES.length} tools`)
+        expect(text).toContain(`remote: connected, ${FAKE_TOOL_NAMES.length} tools`)
+        expect(textOf(await h.invoke('mcp__local__echo', { text: 'L' }))).toBe('echo:L')
+        expect(textOf(await h.invoke('mcp__remote__echo', { text: 'R' }))).toBe('echo:R')
+        expect(h.tools.size).toBe(FAKE_TOOL_NAMES.length * 2)
+      } finally {
+        await h.dispose()
+      }
+    })
+  }, 30_000)
+})
+
+describe('timeouts and cancellation', () => {
+  it('rejects a timed-out call with a readable error and keeps the connection usable', async () => {
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({
+      demo: stdioConfig('legacy', { toolCallTimeoutMs: 120 }),
+    }))
+    try {
+      const start = Date.now()
+      const error = await h.invoke('mcp__demo__slow', { ms: 5000 }).then(
+        () => new Error('expected timeout'),
+        (reason: unknown) => reason as Error,
+      )
+      expect(error.message).toContain('mcp-client(demo)')
+      expect(error.message).toContain('"slow"')
+      expect(error.message).toContain('timed out after 120 ms')
+      expect(Date.now() - start).toBeLessThan(2000)
+
+      // The connection is still usable after a failed call.
+      expect(textOf(await h.invoke('mcp__demo__echo', { text: 'after-timeout' }))).toBe('echo:after-timeout')
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('forwards caller cancellation and leaves no dangling work', async () => {
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy') }))
+    try {
+      const controller = new AbortController()
+      const pending = h.invoke('mcp__demo__slow', { ms: 5000 }, controller.signal)
+      setTimeout(() => controller.abort(new Error('test cancelled')), 30)
+
+      await expect(pending).rejects.toThrow(/was cancelled/)
+      expect(textOf(await h.invoke('mcp__demo__echo', { text: 'after-cancel' }))).toBe('echo:after-cancel')
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+})
+
+describe('lifecycle', () => {
+  it('removes tools and the command and closes the stdio child on unload', async () => {
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy') }))
+    const pid = Number(textOf(await h.invoke('mcp__demo__pid')))
+    expect(pid).toBeGreaterThan(0)
+    expect(h.tools.size).toBe(FAKE_TOOL_NAMES.length)
+    expect(h.commands.has('mcp-status')).toBe(true)
+
+    await h.dispose()
+
+    expect(h.tools.size).toBe(0)
+    expect(h.commands.size).toBe(0)
+    await waitUntil(() => {
+      try {
+        process.kill(pid, 0)
+        return false
+      } catch {
+        return true
+      }
+    }, 5000)
+  }, 30_000)
+
+  it('reports a failed status and readable call errors after the connection drops', async () => {
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy') }))
+    try {
+      const pid = Number(textOf(await h.invoke('mcp__demo__pid')))
+      expect(pid).toBeGreaterThan(0)
+      process.kill(pid, 'SIGKILL')
+
+      let text = ''
+      for (let attempt = 0; attempt < 60; attempt += 1) {
+        text = await statusText(h)
+        if (/^demo: failed: /m.test(text)) break
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+      expect(text).toMatch(/^demo: failed: /m)
+      expect(text).toContain('connection closed')
+
+      const error = await h.invoke('mcp__demo__echo', { text: 'after-crash' }).then(
+        () => undefined,
+        (reason: unknown) => reason as Error,
+      )
+      expect(error).toBeDefined()
+      expect(error!.message).toContain('mcp-client(demo)')
+      expect(error!.message).toContain('"echo"')
+      expect(error!.message).toContain('cannot run')
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('rejects unload-time calls through disposed tool definitions', async () => {
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy') }))
+    const echo = h.tools.get('mcp__demo__echo')!
+    await h.dispose()
+    await expect(echo.execute({ text: 'gone' }, { signal: new AbortController().signal } as never))
+      .rejects.toThrow(/cannot run|not connected|closed/i)
+  }, 30_000)
+})
+
+describe('conflicts', () => {
+  it('skips a server whose name is owned by the built-in manager, but keeps the others', async () => {
+    const h = createTestContext({
+      manager: {
+        list: () => [
+          { name: 'demo', configured: false, status: { state: 'cleanup' } },
+          { name: 'unrelated', configured: true },
+        ],
+      },
+    })
+    await apply(h.ctx, resolveConfig({
+      demo: stdioConfig('legacy'),
+      other: stdioConfig('legacy'),
+    }))
+    try {
+      const text = await statusText(h)
+      expect(text).toMatch(/^demo: conflict — /m)
+      expect(text).toContain('内置 MCP manager')
+      expect(text).toContain('设置 → MCP')
+      expect(text).toContain(`other: connected, ${FAKE_TOOL_NAMES.length} tools`)
+      expect([...h.tools.keys()].every(name => name.startsWith('mcp__other__'))).toBe(true)
+      expect(h.warnings.some(line => line.includes('已被内置 MCP manager 使用'))).toBe(true)
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('rolls back all tools of a server when one public name is already registered', async () => {
+    const h = createTestContext()
+    const blockedName = publicToolName('demo', 'structured')
+    const blocker = { name: blockedName } as never
+    h.tools.set(blockedName, blocker)
+
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy') }))
+    try {
+      const text = await statusText(h)
+      expect(text).toMatch(/^demo: conflict — /m)
+      expect(text).toContain(blockedName)
+      expect(text).toContain('工具注册冲突')
+      // Everything the server registered before the collision must be gone.
+      expect([...h.tools.keys()]).toEqual([blockedName])
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+})

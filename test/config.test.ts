@@ -1,0 +1,121 @@
+import { describe, expect, it } from 'vitest'
+import { Config, DEFAULT_TOOL_CALL_TIMEOUT_MS } from '../src/config.js'
+
+function validate(input: unknown): { value?: unknown; messages?: string[] } {
+  const result = (Config as unknown as {
+    '~standard': { validate(value: unknown): { value?: unknown; issues?: Array<{ message: string }> } }
+  })['~standard'].validate(input)
+  if (result.issues !== undefined) return { messages: result.issues.map(issue => issue.message) }
+  return { value: result.value }
+}
+
+function messages(input: unknown): string[] {
+  const result = validate(input)
+  expect(result.messages, `expected validation issues for ${JSON.stringify(input)}`).toBeDefined()
+  return result.messages!
+}
+
+describe('Config schema', () => {
+  it('defaults a missing servers map to {}', () => {
+    expect(validate({}).value).toEqual({ servers: {} })
+  })
+
+  it('fills stdio defaults', () => {
+    const result = validate({ servers: { demo: { transport: 'stdio', command: 'node' } } }) as {
+      value: { servers: { demo: Record<string, unknown> } }
+    }
+    expect(result.value.servers.demo).toEqual({
+      transport: 'stdio',
+      command: 'node',
+      args: [],
+      env: {},
+      toolCallTimeoutMs: DEFAULT_TOOL_CALL_TIMEOUT_MS,
+    })
+  })
+
+  it('fills streamable-http defaults', () => {
+    const result = validate({
+      servers: { remote: { transport: 'streamable-http', url: 'http://127.0.0.1:3333/mcp' } },
+    }) as { value: { servers: { remote: Record<string, unknown> } } }
+    expect(result.value.servers.remote).toEqual({
+      transport: 'streamable-http',
+      url: 'http://127.0.0.1:3333/mcp',
+      headers: {},
+      toolCallTimeoutMs: DEFAULT_TOOL_CALL_TIMEOUT_MS,
+    })
+  })
+
+  it('keeps explicit args, env, cwd, headers and timeout', () => {
+    const result = validate({
+      servers: {
+        demo: {
+          transport: 'stdio',
+          command: 'node',
+          args: ['server.js'],
+          env: { KEY: 'value' },
+          cwd: '/tmp',
+          toolCallTimeoutMs: 5000,
+        },
+        remote: {
+          transport: 'streamable-http',
+          url: 'https://example.test/mcp',
+          headers: { 'X-Test': '1' },
+          toolCallTimeoutMs: 1234,
+        },
+      },
+    }) as { value: { servers: Record<string, Record<string, unknown>> } }
+    expect(result.value.servers.demo.args).toEqual(['server.js'])
+    expect(result.value.servers.demo.env).toEqual({ KEY: 'value' })
+    expect(result.value.servers.demo.cwd).toBe('/tmp')
+    expect(result.value.servers.demo.toolCallTimeoutMs).toBe(5000)
+    expect(result.value.servers.remote.headers).toEqual({ 'X-Test': '1' })
+    expect(result.value.servers.remote.toolCallTimeoutMs).toBe(1234)
+  })
+
+  it.each(['', 'has space', 'a'.repeat(33), 'dot.name', '中文'])(
+    'rejects invalid serverName %j',
+    (serverName) => {
+      expect(messages({ servers: { [serverName]: { transport: 'stdio', command: 'node' } } })
+        .some(message => message.includes('serverName'))).toBe(true)
+    },
+  )
+
+  it('rejects names that differ only by case, "-" or "_"', () => {
+    const result = messages({
+      servers: {
+        'foo-bar': { transport: 'stdio', command: 'node' },
+        FOO_BAR: { transport: 'stdio', command: 'node' },
+      },
+    })
+    expect(result.some(message => message.includes('conflicts with'))).toBe(true)
+  })
+
+  it('rejects unknown top-level and per-transport fields', () => {
+    expect(messages({ foo: true }).some(message => message.includes('unknown config field'))).toBe(true)
+    expect(messages({ servers: { x: { transport: 'stdio', command: 'node', url: 'http://x' } } })
+      .some(message => message.includes('unknown server field "url"'))).toBe(true)
+    expect(messages({ servers: { x: { transport: 'streamable-http', url: 'http://x', command: 'node' } } })
+      .some(message => message.includes('unknown server field "command"'))).toBe(true)
+    expect(messages({ servers: { x: { transport: 'stdio', command: 'node', enabled: false } } })
+      .some(message => message.includes('unknown server field "enabled"'))).toBe(true)
+  })
+
+  it('rejects missing required transport fields', () => {
+    expect(messages({ servers: { x: { transport: 'stdio' } } }).length).toBeGreaterThan(0)
+    expect(messages({ servers: { x: { transport: 'streamable-http' } } }).length).toBeGreaterThan(0)
+    expect(messages({ servers: { x: { transport: 'websocket', url: 'http://x' } } }).length).toBeGreaterThan(0)
+  })
+
+  it('rejects malformed URLs and non-http(s) URLs', () => {
+    expect(messages({ servers: { x: { transport: 'streamable-http', url: 'not a url' } } })
+      .some(message => message.includes('valid absolute URL'))).toBe(true)
+    expect(messages({ servers: { x: { transport: 'streamable-http', url: 'file:///tmp/x' } } })
+      .some(message => message.includes('http or https'))).toBe(true)
+  })
+
+  it.each([0, -1, 1.5, Number.NaN])('rejects invalid timeout %s', (toolCallTimeoutMs) => {
+    expect(messages({
+      servers: { x: { transport: 'stdio', command: 'node', toolCallTimeoutMs } },
+    }).some(message => message.includes('positive integer'))).toBe(true)
+  })
+})

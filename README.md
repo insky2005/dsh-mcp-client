@@ -1,0 +1,120 @@
+# @insky2005/dsh-mcp-client
+
+一个独立的 DSH MCP client 插件。它自己用官方 `@modelcontextprotocol/client` SDK 连接外部 MCP 服务器，再把服务器的 tools 以 DSH 模型工具的形式暴露给模型。
+
+- 包名：`@insky2005/dsh-mcp-client`
+- 插件行 id：`insky2005-dsh-mcp-client`
+- v0.1 范围：**tools + `/mcp-status`**，同时支持 **stdio** 和 **streamable-http**
+
+## 安装
+
+当前版本先做本地 / tarball 验证。
+
+在 DSH 的 **插件 → 添加插件 → 安装第三方插件** 中填写本目录的绝对路径，或者：
+
+```sh
+npm pack
+dsh plugin --profile desktop add ./insky2005-dsh-mcp-client-0.1.0.tgz
+```
+
+安装后可确认插件行显示正常，并在新会话中输入 `/mcp-status`。
+
+## 配置
+
+插件的 `cordis.patch.yml` 只插入一个配置为空的插件行：
+
+```yaml
+- insert:
+    - id: insky2005-dsh-mcp-client
+      name: '@insky2005/dsh-mcp-client'
+      config:
+        servers: {}
+```
+
+在 profile 的用户 patch 中（通常通过 `configEditor`，不要手改运行中的 profile 文件）给这一行写 `config.servers`：
+
+```yaml
+- id: insky2005-dsh-mcp-client
+  name: '@insky2005/dsh-mcp-client'
+  config:
+    servers:
+      demo:
+        transport: stdio
+        command: node
+        args: ['/absolute/path/test/fake-server.ts', legacy]
+      remote:
+        transport: streamable-http
+        url: 'http://127.0.0.1:3333/mcp'
+        headers: {}
+```
+
+`serverName` 是 `servers` 的键，必须匹配 `^[A-Za-z0-9_-]{1,32}$`；同一份配置里不能出现仅大小写、`-`、`_` 不同的两个名字。
+
+| 字段 | 必填 | 默认 | 说明 |
+|---|---|---|---|
+| `transport` | 是 | — | `stdio` 或 `streamable-http` |
+| `command` | stdio 必填 | — | 启动的可执行文件 |
+| `args` / `env` / `cwd` | 否 | `[]` / `{}` / — | stdio 子进程参数、额外环境变量、工作目录 |
+| `url` | streamable-http 必填 | — | MCP HTTP 端点，必须是 http(s) 绝对地址 |
+| `headers` | 否 | `{}` | 附加到 HTTP 请求的请求头 |
+| `toolCallTimeoutMs` | 否 | `60000` | 单次 `tools/call` 超时（毫秒） |
+
+未知字段会报配置校验错误。stdio 子进程的环境不是整个 `process.env`，而是 `@deepseek-ai/dsh-subprocess` 的 `scrubbedParentEnv()` 再合并用户配置的 `env`。
+
+v0.1 **不支持**：OAuth、`${credential:...}` 模板、`toolLoading: on-demand`、自动重连、`enabled` 开关。
+
+## 工具命名
+
+公开工具名与内置 MCP 客户端统一：
+
+```text
+mcp__<serverName>__<rawName>
+```
+
+合法且不超过 64 个字符时直接使用；含非法字符或超长时，先替换非法字符，再取前 51 个字符加 `_` 和 12 位 hex（`sha256(serverName + "\0" + rawName)` 的前 12 位）。发往服务器的仍然始终是原始 `rawName`。
+
+工具参数、文本结果、结构化结果和图片投影都走 DSH 的 `createMcpToolDefinition()`；MCP 的 `isError: true` 结果会作为工具错误失败，而不会误报成功。
+
+## 同名 server 与冲突
+
+同一个 `serverName` 只能归一个 MCP 插件管：
+
+- 如果内置 `mcpManager.list()` 中已有同名条目（包括仍在清理的），**只跳过这一台**，标记为 `conflict`，并提示先到 **设置 → MCP**（或 **插件 → 连接器 → 自定义 MCP 服务器**）中删除，再在本插件配置里添加。其他 server 照常工作。
+- 如果注册工具时发现同名公开工具已被别的插件占用，会撤销这台 server 本次已经注册的全部工具，标记 `conflict` 并关闭连接。
+- profile 里没有内置 manager 时自动跳过 manager 冲突检查。
+
+## `/mcp-status`
+
+读取内存中的连接状态，不进入模型上下文，也不持久化：
+
+```text
+demo: connected, 3 tools
+remote: failed: ...connect ECONNREFUSED...
+authx-mcp: conflict — serverName "authx-mcp" 已被内置 MCP manager 使用。...
+```
+
+状态包括 `connecting`、`connected`（工具数）、`failed`（可读原因）以及 `conflict`（冲突提示）。v0.1 不自动重连：连接断了就显示 `failed`，之后的工具调用会失败，改配置或重新加载插件才会重连。
+
+## 生命周期与错误处理
+
+- 工具和 `/mcp-status` 的 disposer 都由 `ctx.effect` 管理；插件卸载/重载时先注销工具和命令，再 `client.close()`，stdio 子进程随 transport 关闭。
+- 某一台 server 连接失败不会让整个插件失败，也不会影响其他 server；失败原因进入 `/mcp-status`。
+- 每次工具调用把 `execution.signal` 和 `AbortSignal.timeout(toolCallTimeoutMs)` 合成一个 signal 传给 `callTool`；超时和取消都会稳定地 reject，错误里带有 server 名和原始工具名。
+- 客户端握手显式使用 `versionNegotiation: { mode: 'auto' }`，同时支持 `2026-07-28` 和 `2025-11-25` 协议。v0.1 的 `capabilities` 是 `{}`。
+
+## 开发
+
+需要 Node 24（仓库里的 `.nvmrc` 已写入 `24`）：
+
+```sh
+source ~/.nvm/nvm.sh
+nvm use
+npm install
+npm run build      # tsc，构建到 lib/
+npm test           # vitest，含 stdio 和 streamable-http 假服务器
+npm pack --dry-run
+```
+
+源码在 `src/`：`index.ts`（插件入口）、`config.ts`（配置 schema）、`connection.ts`（官方 SDK 连接）、`naming.ts`（公开工具名）、`tools.ts`（tools 桥接与事务性注册）、`status.ts`（`/mcp-status`）。测试使用官方 SDK 写的假 MCP server（`test/fake-server.ts`）：`modern` 只接受 2026 协议，`legacy` 走旧协议，HTTP 由 `createMcpHandler` / `legacyStatelessFallback` 提供。
+
+发布前先完成本地目录和 tarball 验证。`npm pack --dry-run` 应包含 `lib/`、`cordis.patch.yml`、`locale/*.json`、`icon.svg` 和 `README.md`。发布命令为 `npm publish --access public`；v0.1 尚未自动发布。

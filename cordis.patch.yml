@@ -1,0 +1,5 @@
+- insert:
+    - id: insky2005-dsh-mcp-client
+      name: '@insky2005/dsh-mcp-client'
+      config:
+        servers: {}

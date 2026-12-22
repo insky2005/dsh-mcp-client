@@ -10,6 +10,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { pathToFileURL } from 'node:url'
 import {
   McpServer,
+  ResourceTemplate,
   createMcpHandler,
   legacyStatelessFallback,
   type McpServerFactory,
@@ -18,18 +19,84 @@ import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/s
 import { z } from 'zod'
 
 export const FAKE_TOOL_NAMES = ['echo', 'add', 'fail', 'slow', 'dotted.name', 'structured', 'pid'] as const
+export const FAKE_RESOURCE_URIS = ['note://welcome', 'blob://tiny', 'broken://resource', 'slow://wait'] as const
+export const FAKE_RESOURCE_TEMPLATE = 'greeting://{name}'
 
 export interface FakeServerOptions {
   /** Register no tools at all (the server still advertises the tools capability). */
   empty?: boolean
+  /** Register demo resources (default true); false omits the resources capability entirely. */
+  resources?: boolean
+}
+
+async function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new Error('server-side cancellation'))
+      return
+    }
+    const timer = setTimeout(resolve, ms)
+    signal.addEventListener('abort', () => {
+      clearTimeout(timer)
+      reject(new Error('server-side cancellation'))
+    }, { once: true })
+  })
 }
 
 /** Create a fresh fake MCP server with a small, deterministic tool set. */
 export function createFakeServer(options: FakeServerOptions = {}): McpServer {
   const server = new McpServer(
     { name: 'dsh-mcp-client-fake', version: '1.0.0' },
-    { capabilities: { tools: {} } },
+    { capabilities: { tools: {}, ...(options.resources === false ? {} : { resources: {} }) } },
   )
+
+  if (options.resources !== false) {
+    server.registerResource(
+      'welcome',
+      'note://welcome',
+      { title: 'Welcome note', description: 'A small Markdown note.', mimeType: 'text/markdown' },
+      async uri => ({
+        contents: [{ uri: uri.href, mimeType: 'text/markdown', text: '# Welcome\n\nHello from the fake MCP server.' }],
+      }),
+    )
+
+    server.registerResource(
+      'tiny-blob',
+      'blob://tiny',
+      { title: 'Tiny binary', description: 'A small binary resource.', mimeType: 'application/octet-stream' },
+      async uri => ({
+        contents: [{ uri: uri.href, mimeType: 'application/octet-stream', blob: Buffer.from('binary-data').toString('base64') }],
+      }),
+    )
+
+    server.registerResource(
+      'broken',
+      'broken://resource',
+      { title: 'Broken resource', description: 'Always fails to read.', mimeType: 'text/plain' },
+      async () => {
+        throw new Error('intentional resource failure')
+      },
+    )
+
+    server.registerResource(
+      'slow-resource',
+      'slow://wait',
+      { title: 'Slow resource', description: 'Waits five seconds before answering.', mimeType: 'text/plain' },
+      async (uri, ctx) => {
+        await sleep(5000, ctx.mcpReq.signal)
+        return { contents: [{ uri: uri.href, mimeType: 'text/plain', text: 'slow resource done' }] }
+      },
+    )
+
+    server.registerResource(
+      'greeting',
+      new ResourceTemplate(FAKE_RESOURCE_TEMPLATE, { list: undefined }),
+      { title: 'Greeting', description: 'Parameterized greeting resource.', mimeType: 'text/plain' },
+      async (uri, variables) => ({
+        contents: [{ uri: uri.href, mimeType: 'text/plain', text: `Hello, ${String(variables.name)}!` }],
+      }),
+    )
+  }
 
   if (options.empty === true) return server
 
@@ -64,17 +131,7 @@ export function createFakeServer(options: FakeServerOptions = {}): McpServer {
     description: 'Sleep for the requested number of milliseconds, honouring cancellation.',
     inputSchema: z.object({ ms: z.number() }),
   }, async ({ ms }, ctx) => {
-    await new Promise<void>((resolve, reject) => {
-      if (ctx.mcpReq.signal.aborted) {
-        reject(new Error('server-side cancellation'))
-        return
-      }
-      const timer = setTimeout(resolve, ms)
-      ctx.mcpReq.signal.addEventListener('abort', () => {
-        clearTimeout(timer)
-        reject(new Error('server-side cancellation'))
-      }, { once: true })
-    })
+    await sleep(ms, ctx.mcpReq.signal)
     return { content: [{ type: 'text', text: `slept ${ms}ms` }] }
   })
 
@@ -203,5 +260,8 @@ export async function startFakeHttpServer(mode: 'modern' | 'legacy' | 'unauthori
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const mode = process.argv[2] === 'legacy' ? 'legacy' : 'modern'
-  await runStdioServer(mode, { empty: process.argv.includes('empty') })
+  await runStdioServer(mode, {
+    empty: process.argv.includes('empty'),
+    resources: !process.argv.includes('no-resources'),
+  })
 }

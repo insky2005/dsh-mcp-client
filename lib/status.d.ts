@@ -26,6 +26,8 @@ export interface ServerStatusEntry {
 export declare function builtInConflictMessage(name: string): string;
 /** Explain why a server's tool registration was refused. */
 export declare function toolConflictMessage(name: string, reason: string): string;
+/** Explain why a server's resource provider registration was refused. */
+export declare function resourceConflictMessage(name: string, reason: string): string;
 /** Render one status row. */
 export declare function formatStatus({ name, status }: ServerStatusEntry): string;
 /** Render the whole `/mcp-status` response. */

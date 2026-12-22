@@ -28,6 +28,11 @@ export function toolConflictMessage(name: string, reason: string): string {
   return `server "${name}" 的工具注册冲突：${reason}。请先停用或删除占用同名工具的插件，再重新加载本插件。`
 }
 
+/** Explain why a server's resource provider registration was refused. */
+export function resourceConflictMessage(name: string, reason: string): string {
+  return `server "${name}" 的资源注册冲突：${reason}。请先停用或删除占用同名 MCP resource provider 的插件，再重新加载本插件。`
+}
+
 /** Render one status row. */
 export function formatStatus({ name, status }: ServerStatusEntry): string {
   switch (status.state) {

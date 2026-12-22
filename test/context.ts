@@ -2,11 +2,12 @@
  * Minimal fake Cordis context for exercising `apply()` without booting a whole
  * DSH profile. It implements exactly the ctx surface this plugin uses:
  * effect-owned cleanup, the tool registry, the command registry, logger, and
- * the optional read-only `mcpManager` lookup.
+ * the optional `mcpManager` lookup and `mcpResources` provider registry.
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { CommandDefinition } from '@deepseek-ai/dsh-commands'
-import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
+import type { McpResourceProvider, McpResourceRequest } from '@deepseek-ai/dsh-mcp-resources'
+import type { ToolDefinition, ToolExecution, ToolRunContext } from '@deepseek-ai/dsh-tools'
 
 export interface FakeManagerView {
   name: string
@@ -16,22 +17,41 @@ export interface FakeManagerView {
 
 export interface TestContextOptions {
   manager?: { list(): FakeManagerView[] } | undefined
+  /** Mount the fake `mcpResources` service (default true). */
+  resources?: boolean
 }
 
 export interface TestContext {
   ctx: Context
   tools: Map<string, ToolDefinition>
   commands: Map<string, CommandDefinition>
+  resourceProviders: Map<string, McpResourceProvider>
   warnings: string[]
   dispose(): Promise<void>
   invoke(name: string, args?: unknown, signal?: AbortSignal): Promise<unknown>
+  requestResource(server: string, request: McpResourceRequest, signal?: AbortSignal): Promise<unknown>
 }
 
 export function createTestContext(options: TestContextOptions = {}): TestContext {
   const tools = new Map<string, ToolDefinition>()
   const commands = new Map<string, CommandDefinition>()
+  const resourceProviders = new Map<string, McpResourceProvider>()
   const cleanups: Array<() => unknown> = []
   const warnings: string[] = []
+
+  const resourceService = options.resources === false
+    ? undefined
+    : {
+        register(server: string, provider: McpResourceProvider) {
+          if (resourceProviders.has(server)) {
+            throw new Error(`MCP resource server "${server}" is already registered in this scope`)
+          }
+          resourceProviders.set(server, provider)
+          return () => {
+            if (resourceProviders.get(server) === provider) resourceProviders.delete(server)
+          }
+        },
+      }
 
   const logger = {
     warn: (...args: unknown[]) => { warnings.push(args.map(String).join(' ')) },
@@ -69,6 +89,7 @@ export function createTestContext(options: TestContextOptions = {}): TestContext
     },
     get(name: string) {
       if (name === 'mcpManager') return options.manager
+      if (name === 'mcpResources') return resourceService
       return undefined
     },
   } as unknown as Context
@@ -77,6 +98,7 @@ export function createTestContext(options: TestContextOptions = {}): TestContext
     ctx,
     tools,
     commands,
+    resourceProviders,
     warnings,
     async dispose() {
       while (cleanups.length > 0) {
@@ -88,6 +110,11 @@ export function createTestContext(options: TestContextOptions = {}): TestContext
       const definition = tools.get(name)
       if (definition === undefined) throw new Error(`test tool "${name}" is not registered`)
       return await definition.execute(args, { signal } as ToolRunContext)
+    },
+    async requestResource(server, request, signal = new AbortController().signal) {
+      const provider = resourceProviders.get(server)
+      if (provider === undefined) throw new Error(`test resource server "${server}" is not registered`)
+      return await provider.request(request, { signal } as ToolExecution)
     },
   }
 }

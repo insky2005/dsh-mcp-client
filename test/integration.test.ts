@@ -4,6 +4,8 @@ import { apply, publicToolName } from '../src/index.js'
 import { Config as ConfigSchema, type Config as ConfigShape, type ServerConfig } from '../src/config.js'
 import { McpConnection } from '../src/connection.js'
 import {
+  FAKE_RESOURCE_TEMPLATE,
+  FAKE_RESOURCE_URIS,
   FAKE_TOOL_NAMES,
   startFakeHttpServer,
   type FakeHttpServer,
@@ -319,6 +321,150 @@ describe('lifecycle', () => {
     await h.dispose()
     await expect(echo.execute({ text: 'gone' }, { signal: new AbortController().signal } as never))
       .rejects.toThrow(/cannot run|not connected|closed/i)
+  }, 30_000)
+})
+
+describe('resources', () => {
+  it('registers a provider and lists resources, templates and reads text, blob and template content', async () => {
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy') }))
+    try {
+      expect(h.resourceProviders.has('demo')).toBe(true)
+
+      const listed = await h.requestResource('demo', { method: 'resources/list' }) as {
+        resources: Array<{ uri: string; mimeType?: string }>
+      }
+      expect(listed.resources).toHaveLength(FAKE_RESOURCE_URIS.length)
+      expect(listed.resources).toEqual(expect.arrayContaining([
+        expect.objectContaining({ uri: 'note://welcome', mimeType: 'text/markdown' }),
+        expect.objectContaining({ uri: 'blob://tiny' }),
+      ]))
+
+      const templates = await h.requestResource('demo', { method: 'resources/templates/list' }) as {
+        resourceTemplates: Array<{ uriTemplate: string }>
+      }
+      expect(templates.resourceTemplates).toEqual(expect.arrayContaining([
+        expect.objectContaining({ uriTemplate: FAKE_RESOURCE_TEMPLATE }),
+      ]))
+
+      const note = await h.requestResource('demo', { method: 'resources/read', uri: 'note://welcome' }) as {
+        contents: Array<{ uri: string; mimeType?: string; text?: string }>
+      }
+      expect(note.contents[0]).toMatchObject({ uri: 'note://welcome', mimeType: 'text/markdown' })
+      expect(note.contents[0]!.text).toContain('Welcome')
+
+      const blob = await h.requestResource('demo', { method: 'resources/read', uri: 'blob://tiny' }) as {
+        contents: Array<{ blob?: string }>
+      }
+      expect(blob.contents[0]!.blob).toBe(Buffer.from('binary-data').toString('base64'))
+
+      const greeting = await h.requestResource('demo', { method: 'resources/read', uri: 'greeting://Ada' }) as {
+        contents: Array<{ text?: string }>
+      }
+      expect(greeting.contents[0]!.text).toBe('Hello, Ada!')
+    } finally {
+      await h.dispose()
+    }
+
+    // The provider registration is effect-owned and disappears with the plugin.
+    expect(h.resourceProviders.size).toBe(0)
+  }, 30_000)
+
+  it('surfaces resource read failures with server and method context', async () => {
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy') }))
+    try {
+      const error = await h.requestResource('demo', { method: 'resources/read', uri: 'broken://resource' }).then(
+        () => undefined,
+        (reason: unknown) => reason as Error,
+      )
+      expect(error).toBeDefined()
+      expect(error!.message).toContain('mcp-client(demo)')
+      expect(error!.message).toContain('resources/read')
+      expect(error!.message).toContain('intentional resource failure')
+
+      // A failed read does not break the connection for later resource calls.
+      const listed = await h.requestResource('demo', { method: 'resources/list' }) as { resources: unknown[] }
+      expect(listed.resources.length).toBe(FAKE_RESOURCE_URIS.length)
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('times out and cancels resource requests without leaving them pending', async () => {
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy', { toolCallTimeoutMs: 120 }) }))
+    try {
+      const start = Date.now()
+      const error = await h.requestResource('demo', { method: 'resources/read', uri: 'slow://wait' }).then(
+        () => undefined,
+        (reason: unknown) => reason as Error,
+      )
+      expect(error!.message).toContain('timed out after 120 ms')
+      expect(Date.now() - start).toBeLessThan(2000)
+
+      const controller = new AbortController()
+      const pending = h.requestResource('demo', { method: 'resources/read', uri: 'slow://wait' }, controller.signal)
+      setTimeout(() => controller.abort(new Error('test cancelled')), 20)
+      await expect(pending).rejects.toThrow(/was cancelled/)
+
+      const listed = await h.requestResource('demo', { method: 'resources/list' }) as { resources: unknown[] }
+      expect(listed.resources.length).toBe(FAKE_RESOURCE_URIS.length)
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('returns empty lists for a server without the resources capability', async () => {
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({
+      demo: { ...stdioConfig('legacy'), args: [FAKE, 'legacy', 'no-resources'] },
+    }))
+    try {
+      expect(h.resourceProviders.has('demo')).toBe(true)
+      expect(await h.requestResource('demo', { method: 'resources/list' })).toEqual({ resources: [] })
+      expect(await h.requestResource('demo', { method: 'resources/templates/list' }))
+        .toEqual({ resourceTemplates: [] })
+
+      const error = await h.requestResource('demo', { method: 'resources/read', uri: 'note://welcome' }).then(
+        () => undefined,
+        (reason: unknown) => reason as Error,
+      )
+      expect(error).toBeDefined()
+      expect(error!.message).toContain('mcp-client(demo)')
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('still works when the optional mcpResources service is not mounted', async () => {
+    const h = createTestContext({ resources: false })
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy') }))
+    try {
+      expect(h.resourceProviders.size).toBe(0)
+      expect(h.tools.size).toBe(FAKE_TOOL_NAMES.length)
+      expect(await statusText(h)).toContain(`demo: connected, ${FAKE_TOOL_NAMES.length} tools`)
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('rolls back tools when a resource provider with the same server name already exists', async () => {
+    const h = createTestContext()
+    const blocker = { request: async () => ({}) } as never
+    h.resourceProviders.set('demo', blocker)
+
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy') }))
+    try {
+      const text = await statusText(h)
+      expect(text).toMatch(/^demo: conflict — /m)
+      expect(text).toContain('资源注册冲突')
+      expect([...h.tools.keys()]).toEqual([])
+      expect(h.warnings.some(line => line.includes('资源注册冲突'))).toBe(true)
+      expect(h.resourceProviders.get('demo')).toBe(blocker)
+    } finally {
+      await h.dispose()
+    }
   }, 30_000)
 })
 

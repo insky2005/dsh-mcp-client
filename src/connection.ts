@@ -5,6 +5,10 @@
  * v0.1 deliberately has no reconnect loop. A connection that is lost turns
  * its status into `failed` and later tool calls fail with a readable error;
  * reloading the plugin or editing the config reconnects from scratch.
+ *
+ * v0.2 adds resource access on the same connection (`resources/list`,
+ * `resources/templates/list`, `resources/read`), exposed through the shared
+ * `@deepseek-ai/dsh-mcp-resources` tools.
  */
 import {
   Client,
@@ -13,11 +17,14 @@ import {
   type Transport,
 } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
+import type { McpResourceProvider, McpResourceRequest } from '@deepseek-ai/dsh-mcp-resources'
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
 import type { ServerConfig } from './config.js'
 import { describeError } from './errors.js'
 import type { ServerState } from './status.js'
 import { CLIENT_NAME, CLIENT_VERSION } from './version.js'
+
+type ResourceResult = Awaited<ReturnType<McpResourceProvider['request']>>
 
 /** Build the SDK transport for one resolved server config. */
 export function createTransport(config: ServerConfig): Transport {
@@ -45,6 +52,8 @@ export function createTransport(config: ServerConfig): Transport {
 export class McpConnection {
   readonly name: string
   readonly config: ServerConfig
+  /** Provider registered with `ctx.mcpResources` while this connection is live. */
+  readonly resources: McpResourceProvider
 
   private readonly client: Client
   private readonly transport: Transport
@@ -66,6 +75,9 @@ export class McpConnection {
       },
     )
     this.transport = createTransport(config)
+    this.resources = {
+      request: (request, exec) => this.requestResource(request, exec.signal),
+    }
 
     this.client.onclose = () => {
       if (this.closedByUs) return
@@ -144,6 +156,64 @@ export class McpConnection {
         throw new Error(`mcp-client(${this.name}): tool "${rawName}" timed out after ${timeoutMs} ms`, { cause: error })
       }
       throw new Error(`mcp-client(${this.name}): tool "${rawName}" failed: ${describeError(error)}`, { cause: error })
+    }
+  }
+
+  /**
+   * Run one resource operation with the same timeout and cancellation
+   * semantics as a tool call. The SDK owns cursor paging; an explicit cursor
+   * is passed through unchanged.
+   */
+  private async requestResource(request: McpResourceRequest, signal: AbortSignal): Promise<ResourceResult> {
+    const label = request.method === 'resources/read'
+      ? `resource request "${request.method}" for ${JSON.stringify(request.uri)}`
+      : `resource request "${request.method}"`
+
+    if (this.currentStatus.state !== 'connected') {
+      const detail = this.currentStatus.state === 'failed' ? this.currentStatus.error : 'server is not connected'
+      throw new Error(`mcp-client(${this.name}): ${label} cannot run: ${detail}`)
+    }
+    if (signal.aborted) {
+      throw new Error(`mcp-client(${this.name}): ${label} was cancelled`, { cause: signal.reason })
+    }
+
+    const timeoutMs = this.config.toolCallTimeoutMs
+    const timeoutSignal = AbortSignal.timeout(timeoutMs)
+    const combined = AbortSignal.any([signal, timeoutSignal])
+    const options = { signal: combined, timeout: timeoutMs }
+    const listable = this.client.getServerCapabilities()?.resources !== undefined
+
+    try {
+      switch (request.method) {
+        case 'resources/list':
+          return (listable
+            ? await this.client.listResources(
+                request.cursor === undefined ? undefined : { cursor: request.cursor },
+                options,
+              )
+            : { resources: [] }) as ResourceResult
+        case 'resources/templates/list':
+          return (listable
+            ? await this.client.listResourceTemplates(
+                request.cursor === undefined ? undefined : { cursor: request.cursor },
+                options,
+              )
+            : { resourceTemplates: [] }) as ResourceResult
+        case 'resources/read':
+          return (await this.client.readResource({ uri: request.uri }, options)) as ResourceResult
+        default: {
+          const unsupported: never = request
+          throw new Error(`mcp-client(${this.name}): unsupported ${JSON.stringify(unsupported)}`)
+        }
+      }
+    } catch (error) {
+      if (signal.aborted) {
+        throw new Error(`mcp-client(${this.name}): ${label} was cancelled`, { cause: signal.reason })
+      }
+      if (timeoutSignal.aborted) {
+        throw new Error(`mcp-client(${this.name}): ${label} timed out after ${timeoutMs} ms`, { cause: error })
+      }
+      throw new Error(`mcp-client(${this.name}): ${label} failed: ${describeError(error)}`, { cause: error })
     }
   }
 

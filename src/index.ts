@@ -6,8 +6,8 @@
  * `ctx.tools` under `mcp__<serverName>__<rawName>`, exposes `/mcp-status`,
  * and tears all of it down through Cordis effects.
  *
- * v0.1 scope: tools + `/mcp-status`, stdio and Streamable HTTP. No reconnect,
- * OAuth, credential templates, resources, prompts, elicitation or tasks.
+ * v0.2 scope: tools + resources + `/mcp-status`, stdio and Streamable HTTP.
+ * No reconnect, OAuth, credential templates, prompts, elicitation or tasks.
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { Config } from './config.js'
@@ -16,6 +16,7 @@ import { describeError } from './errors.js'
 import {
   builtInConflictMessage,
   createStatusCommand,
+  resourceConflictMessage,
   toolConflictMessage,
   type ServerState,
   type ServerStatusEntry,
@@ -32,7 +33,7 @@ export type { ToolBridgeOptions } from './tools.js'
 /** Cordis plugin name used by loader diagnostics. */
 export const name = 'insky2005-dsh-mcp-client'
 
-/** Services required by this plugin. `mcpManager` is looked up optionally. */
+/** Services required by this plugin. `mcpManager` and `mcpResources` are looked up optionally. */
 export const inject = ['tools', 'commands']
 
 interface ServerRecord {
@@ -144,10 +145,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         return
       }
 
+      let disposeTools: () => void
       try {
-        const disposeTools = registerToolDefinitions(ctx, definitions)
-        cleanups.push(disposeTools)
-        record.state = connection.status
+        disposeTools = registerToolDefinitions(ctx, definitions)
       } catch (error) {
         record.connection = undefined
         const message = toolConflictMessage(serverName, describeError(error))
@@ -155,7 +155,32 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         ctx.logger.warn(`mcp-client: skipping "${serverName}": ${message}`)
         // The server is connected but publishes no tools; do not leave it open.
         await connection.dispose()
+        return
       }
+      cleanups.push(disposeTools)
+
+      // Resources are optional: a profile without the shared mcp-resources
+      // service still gets tools and /mcp-status, just no resource provider.
+      const resourceRuntime = ctx.get('mcpResources') as
+        | { register(server: string, provider: McpConnection['resources']): () => void }
+        | undefined
+      if (resourceRuntime !== undefined) {
+        try {
+          cleanups.push(resourceRuntime.register(serverName, connection.resources))
+        } catch (error) {
+          // A foreign provider owns this serverName: keep the server's tool
+          // registration all-or-nothing and report the conflict in status.
+          disposeTools()
+          record.connection = undefined
+          const message = resourceConflictMessage(serverName, describeError(error))
+          record.state = { state: 'conflict', message }
+          ctx.logger.warn(`mcp-client: skipping "${serverName}": ${message}`)
+          await connection.dispose()
+          return
+        }
+      }
+
+      record.state = connection.status
     } catch (error) {
       // connect() has already recorded a more specific failed status.
       record.connection = undefined

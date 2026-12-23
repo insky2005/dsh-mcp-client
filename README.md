@@ -239,7 +239,7 @@ server.registerTool('elicit_url', { description: 'Request a URL elicitation' }, 
 })
 ```
 
-当前 desktop profile 的 `demo` server 已经以 `modern` 模式运行，因此可以直接调用 `mcp__demo__elicit_url` 看这个 2026 示例；若要单独再加一个，使用上面的 `demo2026` 配置即可。
+当前 desktop profile 的 `demo` 和 `demo2026` server 都以 `modern` 模式运行；可以直接调用 `mcp__demo__elicit_url` 或 `mcp__demo2026__elicit_url` 看这个 2026 示例。
 
 ## 同名 server 与冲突
 

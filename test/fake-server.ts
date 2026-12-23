@@ -20,7 +20,7 @@ import {
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
 
-export const FAKE_TOOL_NAMES = ['echo', 'add', 'fail', 'slow', 'dotted.name', 'structured', 'pid', 'elicit_form', 'elicit_twice', 'elicit_loop'] as const
+export const FAKE_TOOL_NAMES = ['echo', 'add', 'fail', 'slow', 'dotted.name', 'structured', 'pid', 'elicit_form', 'elicit_twice', 'elicit_loop', 'elicit_url'] as const
 export const FAKE_RESOURCE_URIS = ['note://welcome', 'blob://tiny', 'broken://resource', 'slow://wait'] as const
 export const FAKE_RESOURCE_TEMPLATE = 'greeting://{name}'
 export const FAKE_PROMPT_NAMES = ['greeting', 'multi', 'rich'] as const
@@ -355,6 +355,39 @@ export function createFakeServer(options: FakeServerOptions = {}): McpServer {
     const result = await ctx.mcpReq.elicitInput({
       message: 'Confirm again.',
       requestedSchema: ELICIT_CONFIRM_SCHEMA as never,
+    })
+    return { content: [{ type: 'text' as const, text: JSON.stringify(result) }] }
+  })
+
+  server.registerTool('elicit_url', {
+    description: 'Request a URL-mode elicitation from the user.',
+  }, async (ctx) => {
+    if (ctx.mcpReq.envelope !== undefined) {
+      if (ctx.mcpReq.inputResponses === undefined) {
+        return inputRequired({
+          inputRequests: {
+            url: inputRequired.elicitUrl({
+              message: 'Please open the authorization page.',
+              url: 'https://example.test/authorize',
+            }),
+          },
+          requestState: 'stage=url',
+        })
+      }
+      const view = inputResponse(ctx.mcpReq.inputResponses, 'url')
+      return {
+        content: [{
+          type: 'text' as const,
+          text: JSON.stringify({ state: ctx.mcpReq.requestState(), view }),
+        }],
+      }
+    }
+
+    const result = await ctx.mcpReq.elicitInput({
+      mode: 'url',
+      message: 'Please open the authorization page.',
+      url: 'https://example.test/authorize',
+      elicitationId: 'test-elicitation',
     })
     return { content: [{ type: 'text' as const, text: JSON.stringify(result) }] }
   })

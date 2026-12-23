@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "独立 MCP 客户端",
-    "description": "通过 stdio 或 Streamable HTTP 连接外部 MCP 服务器，把其工具以 mcp__<server>__<tool> 的名字提供给模型，并通过共享的 list_mcp_resources、list_mcp_resource_templates 和 read_mcp_resource 工具提供 resources，用 /mcp-prompt 把服务器 prompt 加入对话，并通过 DSH 的用户提问处理 form-mode MCP elicitation。在 config.servers 中填写服务器配置；输入 /mcp-status 查看连接状态和工具数量。v0.4 支持 tools、resources、prompts 和 form elicitation。若 serverName 已被内置 MCP manager 使用，该服务器会被跳过并显示冲突提示。本版本不支持 OAuth、自动重连、URL-mode elicitation、resource 订阅或 tasks。"
+    "description": "通过 stdio 或 Streamable HTTP 连接外部 MCP 服务器，把其工具以 mcp__<server>__<tool> 的名字提供给模型，并通过共享的 list_mcp_resources、list_mcp_resource_templates 和 read_mcp_resource 工具提供 resources，用 /mcp-prompt 把服务器 prompt 加入对话，并通过 DSH 的用户提问处理 form-mode 和 URL-mode MCP elicitation。在 config.servers 中填写服务器配置；输入 /mcp-status 查看连接状态和工具数量。v0.4 支持 tools、resources、prompts 以及 form 和 URL elicitation。若 serverName 已被内置 MCP manager 使用，该服务器会被跳过并显示冲突提示。本版本不支持 OAuth、自动重连、resource 订阅或 tasks。"
   }
 }

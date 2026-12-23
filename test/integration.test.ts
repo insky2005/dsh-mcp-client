@@ -826,12 +826,12 @@ describe('elicitation', () => {
     }
   }, 30_000)
 
-  it('declines URL-mode elicitation without asking the user or claiming URL support', async () => {
+  it('rejects non-https URL-mode elicitation before asking the user', async () => {
     let asked = false
-    const result = await answerElicitation(
+    const pending = answerElicitation(
       {
         method: 'elicitation/create',
-        params: { mode: 'url', message: 'Open a page', elicitationId: 'e1', url: 'https://example.test' },
+        params: { mode: 'url', message: 'Open a page', elicitationId: 'e1', url: 'http://example.test' },
       } as never,
       new AbortController().signal,
       {
@@ -841,9 +841,72 @@ describe('elicitation', () => {
         },
       },
     )
-    expect(result).toEqual({ action: 'decline' })
+    await expect(pending).rejects.toThrow(/https URL/)
     expect(asked).toBe(false)
   })
+
+  it('answers modern URL-mode elicitation with explicit consent and shows the target link', async () => {
+    const questions = createUserQuestionsService((request) => {
+      const question = request.questions[0]!
+      return { answers: [{ id: question.id, selected: [question.options![0]!.label] }] }
+    })
+    const h = createTestContext({ userQuestions: questions.service, agent: TEST_AGENT })
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('modern') }))
+    try {
+      const value = await h.invoke('mcp__demo__elicit_url')
+      expect(questions.requests).toHaveLength(1)
+      const question = questions.requests[0]!.questions[0]!
+      expect(question.question).toContain('Please open the authorization page.')
+      expect(question.question).toContain('Open the link in your browser')
+      expect(question.detail).toContain('Target domain: example.test')
+      expect(question.detail).toContain('https://example.test/authorize')
+      expect(question.options?.map(option => option.label)).toEqual(['Continue', 'Decline'])
+
+      const parsed = JSON.parse(textOf(value)) as {
+        state: string
+        view: { kind: string; action: string }
+      }
+      expect(parsed.state).toBe('stage=url')
+      expect(parsed.view.kind).toBe('elicit')
+      expect(parsed.view.action).toBe('accept')
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('declines URL-mode elicitation when the user chooses Decline', async () => {
+    const questions = createUserQuestionsService((request) => {
+      const question = request.questions[0]!
+      return { answers: [{ id: question.id, selected: [question.options![1]!.label] }] }
+    })
+    const h = createTestContext({ userQuestions: questions.service, agent: TEST_AGENT })
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('modern') }))
+    try {
+      const value = await h.invoke('mcp__demo__elicit_url')
+      const parsed = JSON.parse(textOf(value)) as { view: { kind: string; action: string } }
+      expect(parsed.view.kind).toBe('elicit')
+      expect(parsed.view.action).toBe('decline')
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('answers legacy URL-mode elicitation through the same consent flow', async () => {
+    const questions = createUserQuestionsService((request) => {
+      const question = request.questions[0]!
+      return { answers: [{ id: question.id, selected: [question.options![0]!.label] }] }
+    })
+    const h = createTestContext({ userQuestions: questions.service, agent: TEST_AGENT })
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy') }))
+    try {
+      const value = await h.invoke('mcp__demo__elicit_url')
+      const result = JSON.parse(textOf(value)) as { action: string }
+      expect(result.action).toBe('accept')
+      expect(questions.requests).toHaveLength(1)
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
 
   it('applies the dynamic elicitation timeout while waiting for a user answer', async () => {
     const waitForTimeoutOrAbort = (request: AskUserQuestionRequest): Promise<AskUserQuestionAnswer> =>

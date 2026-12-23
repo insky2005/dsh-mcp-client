@@ -289,6 +289,53 @@ async function askEmptySchema(
 }
 
 /**
+ * URL-mode elicitation: show the server's message, the target domain and a
+ * clickable link in a user question. Only after the user explicitly chooses
+ * Continue do we report `accept`; the link itself is opened by the user in a
+ * browser tab (the client never navigates automatically).
+ */
+async function askUrlElicitation(
+  message: string,
+  rawUrl: string,
+  questioner: ElicitationQuestioner,
+  signal: AbortSignal,
+  agent: Agent | undefined,
+  timeoutMs: number,
+): Promise<ElicitResult> {
+  let url: URL
+  try {
+    url = new URL(rawUrl)
+  } catch {
+    throw new Error('URL elicitation requires a valid absolute URL')
+  }
+  if (url.protocol !== 'https:') {
+    throw new Error(`URL elicitation requires an https URL (got ${JSON.stringify(url.protocol)})`)
+  }
+
+  const id = 'mcp-elicitation-url'
+  const acceptLabel = 'Continue'
+  const answer = await questioner.ask({
+    questions: [{
+      id,
+      header: 'MCP URL request',
+      question: `${message}\n\nOpen the link in your browser, then choose Continue.`,
+      detail: `**Target domain: ${url.host}**\n\n[Open ${url.host}](<${url.href}>)\n\nOnly continue if you trust this domain.`,
+      options: [
+        { label: acceptLabel, description: 'Continue after opening the link above in a browser tab.' },
+        { label: 'Decline' },
+      ],
+    }],
+    ...agent === undefined ? {} : { agent },
+    signal,
+    timeoutMs,
+  })
+  const chosen = answer.answers.find(item => item.id === id)
+  return chosen?.selected.includes(acceptLabel) === true
+    ? { action: 'accept' }
+    : { action: 'decline' }
+}
+
+/**
  * Convert one MCP elicitation request into a userQuestions flow and back into
  * an MCP ElicitResult. Throws when the answer cannot be converted (for
  * example a non-numeric answer to an integer field) or the question is
@@ -303,9 +350,9 @@ export async function answerElicitation(
 ): Promise<ElicitResult> {
   const params = request.params
   if (params.mode === 'url') {
-    // v0.4 declares only the form elicitation capability. Do not pretend a URL
-    // flow was completed when this client has not opened the URL.
-    return { action: 'decline' }
+    return await askUrlElicitation(
+      params.message, params.url, questioner, signal, agent, elicitationTimeoutFor(1, timeouts),
+    )
   }
   if (params.mode !== undefined && params.mode !== 'form') {
     return { action: 'decline' }

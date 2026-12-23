@@ -1,10 +1,10 @@
 # @insky2005/dsh-mcp-client
 
-一个独立的 DSH MCP client 插件。它自己用官方 `@modelcontextprotocol/client` SDK 连接外部 MCP 服务器，再把服务器的 tools 以 DSH 模型工具的形式暴露给模型，通过 DSH 的 `mcpResources` 服务提供 resources，用 `/mcp-prompt` 把服务器声明的 prompt 作为用户消息加入会话，并通过 DSH 的 `userQuestions` 服务处理 MCP elicitation（包括 MRTR / `input_required`）。
+一个独立的 DSH MCP client 插件。它自己用官方 `@modelcontextprotocol/client` SDK 连接外部 MCP 服务器，再把服务器的 tools 以 DSH 模型工具的形式暴露给模型，通过 DSH 的 `mcpResources` 服务提供 resources，用 `/mcp-prompt` 把服务器声明的 prompt 作为用户消息加入会话，并通过 DSH 的 `userQuestions` 服务处理 MCP elicitation（form 和 URL 两种模式，包括 MRTR / `input_required`）。
 
 - 包名：`@insky2005/dsh-mcp-client`
 - 插件行 id：`insky2005-dsh-mcp-client`
-- v0.4 范围：**tools + resources + prompts + form elicitation + `/mcp-status`**，同时支持 **stdio** 和 **streamable-http**
+- v0.4 范围：**tools + resources + prompts + elicitation（form + URL） + `/mcp-status`**，同时支持 **stdio** 和 **streamable-http**
 
 ## 安装
 
@@ -63,7 +63,7 @@ dsh plugin --profile desktop add ./insky2005-dsh-mcp-client-0.4.0.tgz
 
 未知字段会报配置校验错误。stdio 子进程的环境不是整个 `process.env`，而是 `@deepseek-ai/dsh-subprocess` 的 `scrubbedParentEnv()` 再合并用户配置的 `env`。
 
-v0.4 **不支持**：OAuth、`${credential:...}` 模板、`toolLoading: on-demand`、自动重连、`enabled` 开关；也不支持 URL-mode elicitation、resource subscriptions、prompt list-changed 通知和 tasks。
+v0.4 **不支持**：OAuth、`${credential:...}` 模板、`toolLoading: on-demand`、自动重连、`enabled` 开关；也不支持 resource subscriptions、prompt list-changed 通知和 tasks。
 
 ## 工具命名
 
@@ -139,9 +139,11 @@ MCP prompt 是**用户触发**的对话模板，不注册成模型工具，也�
 
 MCP server 可以在 tool call、resource 请求或 prompt 请求期间请求用户输入。本插件在 profile 存在 `ctx.userQuestions` 服务时：
 
-- 在 client capabilities 中声明 `elicitation: { form: {} }`（不声明 URL mode）。
-- 处理 2026-07-28 的 `resultType: 'input_required'` 响应中的 `elicitation/create` form 请求；SDK 的 `inputRequired` 驱动会收集 `inputResponses` 并重试原请求。
+- 在 client capabilities 中声明 `elicitation: { form: {}, url: {} }`。
+- 处理 2026-07-28 的 `resultType: 'input_required'` 响应中的 `elicitation/create` form 或 URL 请求；SDK 的 `inputRequired` 驱动会收集 `inputResponses` 并重试原请求。
 - 处理 legacy 2025 server 发来的 `elicitation/create` 请求。
+- **URL mode**：通过 `userQuestions` 显示 server 的 message、目标域名和可点击的 Markdown 链接（选项 `Continue` / `Decline`）。只有用户选择 Continue 才返回 `accept`，否则返回 `decline`；客户端不会自动打开浏览器。只接受合法 `https:` 绝对 URL，非法协议会在询问用户前报错。
+- URL elicitation 的 `notifications/elicitation/complete` 通知本版本不消费（协议允许忽略，完成状态由 server 的后续结果体现）。
 - 最多进行 **10** 轮 input-required 重试；超过后失败。
 - `toolCallTimeoutMs` 是 MCP 请求等待超时；等待用户回答时**暂停**计时，回答后继续剩余时间。
 - 每次 `userQuestions.ask` 的等待超时为 `max(elicitationTimeoutMs, 问题数 × elicitationQuestionTimeoutMs)`，取整到平台 timer 上限；超时会使该次 elicitation 失败。
@@ -158,7 +160,6 @@ MCP server 可以在 tool call、resource 请求或 prompt 请求期间请求用
 
 限制：
 
-- URL-mode elicitation 未实现且未声明 capability；若 server 仍发送，返回 `decline`。
 - 回答非法（例如 number 字段输入非数字）会抛错并使原 MCP 请求失败；不会继续或自动接受。
 - legacy（2025）elicitation 没有协议级请求关联信息，只能按该连接上当前 in-flight 请求的调用方 agent 归属。若同一连接同时有多个不同 agent 的请求在飞，会拒绝猜测并报错。
 - 没有 `userQuestions` 服务时不安装 handler、不声明 elicitation capability，其它功能照常可用。
@@ -189,7 +190,7 @@ authx-mcp: conflict — serverName "authx-mcp" 已被内置 MCP manager 使用�
 - 工具、`/mcp-status`、`/mcp-prompt` 和 resource provider 的 disposer 都由 `ctx.effect` 管理；插件卸载/重载时先注销 resource provider、工具与命令，再 `client.close()`，stdio 子进程随 transport 关闭。
 - 某一台 server 连接失败不会让整个插件失败，也不会影响其他 server；失败原因进入 `/mcp-status`。
 - 每次工具调用、resource 请求或 prompt 请求都用插件自己的可暂停计时器实现 `toolCallTimeoutMs`；取消信号始终合并进 SDK 请求。等待用户回答 elicitation 时暂停这个计时器，改用 `userQuestions` 的动态等待预算，回答后恢复剩余时间。超时和取消都会稳定地 reject，错误里带有 server 名和请求对象名。
-- 客户端握手显式使用 `versionNegotiation: { mode: 'auto' }`，同时支持 `2026-07-28` 和 `2025-11-25` 协议。v0.4 在 `userQuestions` 服务存在时声明 `elicitation: { form: {} }`；否则 capabilities 仍是 `{}`。
+- 客户端握手显式使用 `versionNegotiation: { mode: 'auto' }`，同时支持 `2026-07-28` 和 `2025-11-25` 协议。v0.4 在 `userQuestions` 服务存在时声明 `elicitation: { form: {}, url: {} }`；否则 capabilities 仍是 `{}`。
 
 ## 开发
 
@@ -204,6 +205,6 @@ npm test           # vitest，含 stdio 和 streamable-http 假服务器
 npm pack --dry-run
 ```
 
-源码在 `src/`：`index.ts`（插件入口）、`config.ts`（配置 schema）、`connection.ts`（官方 SDK 连接与 tool/resource/prompt/elicitation 请求）、`naming.ts`（公开工具名）、`tools.ts`（tools 桥接与事务性注册）、`prompts.ts`（`/mcp-prompt` 与 prompt 渲染）、`elicitation.ts`（elicitation schema → userQuestions 映射）、`status.ts`（`/mcp-status`）。测试使用官方 SDK 写的假 MCP server（`test/fake-server.ts`）：`modern` 只接受 2026 协议，`legacy` 走旧协议；它同时提供 text、blob、template、会失败的 resource，text、多角色、非文本内容的 prompts，以及 form elicitation / MRTR 工具；HTTP 由 `createMcpHandler` / `legacyStatelessFallback` 提供。
+源码在 `src/`：`index.ts`（插件入口）、`config.ts`（配置 schema）、`connection.ts`（官方 SDK 连接与 tool/resource/prompt/elicitation 请求）、`naming.ts`（公开工具名）、`tools.ts`（tools 桥接与事务性注册）、`prompts.ts`（`/mcp-prompt` 与 prompt 渲染）、`elicitation.ts`（elicitation schema → userQuestions 映射）、`status.ts`（`/mcp-status`）。测试使用官方 SDK 写的假 MCP server（`test/fake-server.ts`）：`modern` 只接受 2026 协议，`legacy` 走旧协议；它同时提供 text、blob、template、会失败的 resource，text、多角色、非文本内容的 prompts，以及 form / URL elicitation 与 MRTR 工具；HTTP 由 `createMcpHandler` / `legacyStatelessFallback` 提供。
 
 发布前先完成本地目录和 tarball 验证。`npm pack --dry-run` 应包含 `lib/`、`cordis.patch.yml`、`locale/*.json`、`icon.svg` 和 `README.md`。发布命令为 `npm publish --access public`；v0.4 尚未自动发布。

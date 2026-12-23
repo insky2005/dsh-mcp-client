@@ -6,11 +6,12 @@
  * `ctx.tools` under `mcp__<serverName>__<rawName>`, exposes `/mcp-status`,
  * and tears all of it down through Cordis effects.
  *
- * v0.4 scope: tools + resources + prompts + form elicitation + `/mcp-status`,
- * stdio and Streamable HTTP. No reconnect, OAuth, credential templates or
- * tasks.
+ * v0.5 scope: tools + resources + prompts + form/URL elicitation + list
+ * change subscriptions + `/mcp-status`, over stdio and Streamable HTTP. No
+ * reconnect, OAuth, credential templates or tasks.
  */
 import type { Context } from '@deepseek-ai/cordis'
+import type { Tool } from '@modelcontextprotocol/client'
 import { Config } from './config.js'
 import { McpConnection, type McpConnectionOptions } from './connection.js'
 import { answerElicitation, type ElicitationQuestioner, type ElicitationTimeouts } from './elicitation.js'
@@ -27,6 +28,7 @@ import {
 } from './status.js'
 import { createPromptCommand } from './prompts.js'
 import { buildToolDefinitions, registerToolDefinitions } from './tools.js'
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 
 export { Config }
 export { publicToolName } from './naming.js'
@@ -161,7 +163,74 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           createUrlConsentLink: (targetUrl: string) => urlConsentBroker.link(targetUrl),
         },
       })
-    const connection = new McpConnection(serverName, serverConfig, elicit === undefined ? {} : { elicit })
+
+    type ToolRegistration = { definitions: ToolDefinition[]; dispose: () => void }
+    let toolRegistration: ToolRegistration | undefined
+    let listChangesReady = false
+    let pendingChangedTools: Tool[] | undefined
+
+    const replaceToolsFromList = (nextTools: Tool[]): void => {
+      if (disposed || connection === undefined) return
+      let nextDefinitions: ToolDefinition[]
+      try {
+        nextDefinitions = buildToolDefinitions(ctx, { serverName, tools: nextTools, connection })
+      } catch (error) {
+        ctx.logger.warn(`mcp-client(${serverName}): could not rebuild tools after list change: ${describeError(error)}`)
+        return
+      }
+      const previous = toolRegistration
+      if (previous === undefined) return
+      previous.dispose()
+      try {
+        const dispose = registerToolDefinitions(ctx, nextDefinitions)
+        toolRegistration = { definitions: nextDefinitions, dispose }
+        connection.setToolCount(nextTools.length)
+        record.state = connection.status
+      } catch (error) {
+        let restoreError: unknown
+        try {
+          const dispose = registerToolDefinitions(ctx, previous.definitions)
+          toolRegistration = { definitions: previous.definitions, dispose }
+        } catch (caught) {
+          restoreError = caught
+          toolRegistration = undefined
+        }
+        ctx.logger.warn(`mcp-client(${serverName}): could not apply tool list change: ${describeError(error)}`
+          + (restoreError === undefined ? '' : `; could not restore previous tools: ${describeError(restoreError)}`))
+      }
+    }
+
+    const onToolsChanged = (error: Error | null, tools: Tool[] | null): void => {
+      if (error !== null) {
+        ctx.logger.warn(`mcp-client(${serverName}): tools list change refresh failed: ${describeError(error)}`)
+        return
+      }
+      if (tools === null) return
+      if (!listChangesReady) {
+        pendingChangedTools = tools
+        return
+      }
+      replaceToolsFromList(tools)
+    }
+
+    const listChanged: NonNullable<McpConnectionOptions['listChanged']> = {
+      tools: { onChanged: onToolsChanged },
+      prompts: {
+        onChanged: (error) => {
+          if (error !== null) ctx.logger.warn(`mcp-client(${serverName}): prompts list change refresh failed: ${describeError(error)}`)
+        },
+      },
+      resources: {
+        onChanged: (error) => {
+          if (error !== null) ctx.logger.warn(`mcp-client(${serverName}): resources list change refresh failed: ${describeError(error)}`)
+        },
+      },
+    }
+
+    const connection = new McpConnection(serverName, serverConfig, {
+      ...elicit === undefined ? {} : { elicit },
+      listChanged,
+    })
     record.connection = connection
     cleanups.push(() => connection.dispose())
 
@@ -194,7 +263,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         await connection.dispose()
         return
       }
-      cleanups.push(disposeTools)
+      toolRegistration = { definitions, dispose: disposeTools }
+      cleanups.push(() => toolRegistration?.dispose())
 
       // Resources are optional: a profile without the shared mcp-resources
       // service still gets tools and /mcp-status, just no resource provider.
@@ -218,6 +288,12 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       }
 
       record.state = connection.status
+      listChangesReady = true
+      if (pendingChangedTools !== undefined) {
+        const pending = pendingChangedTools
+        pendingChangedTools = undefined
+        replaceToolsFromList(pending)
+      }
     } catch (error) {
       // connect() has already recorded a more specific failed status.
       record.connection = undefined

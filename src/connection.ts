@@ -14,13 +14,19 @@
  * are conversation templates, not model tools, and are never registered on
  * `ctx.tools`.
  *
- * v0.4 declares the form-mode elicitation capability, routes legacy
+ * v0.4 declares the form/URL elicitation capabilities, routes legacy
  * `elicitation/create` requests and 2026-07-28 `input_required` rounds through
  * the SDK driver, and answers them with DSH's user-questions service.
+ *
+ * v0.5 opts into the SDK listChanged handlers: modern connections auto-open a
+ * subscriptions/listen stream and legacy connections receive the unsolicited
+ * list-changed notifications. Refreshed tools are handed back to the plugin
+ * for atomic re-registration.
  */
 import {
   Client,
   StreamableHTTPClientTransport,
+  type ClientOptions,
   type ElicitRequest,
   type ElicitResult,
   type GetPromptResult,
@@ -58,6 +64,12 @@ export interface McpConnectionOptions {
     agent: Agent | undefined,
     context: ElicitationContext,
   ) => Promise<ElicitResult>
+  /**
+   * SDK list-changed handlers. Supplying them also opts into the 2026
+   * subscriptions/listen stream (the SDK auto-opens it from the server's
+   * listChanged capabilities) and registers the legacy notification handlers.
+   */
+  listChanged?: ClientOptions['listChanged']
 }
 
 /** Per-top-level-request elicitation state. */
@@ -140,6 +152,7 @@ export class McpConnection {
         // or this round cap. The outer per-call timeout still bounds the whole
         // flow.
         inputRequired: { autoFulfill: true, maxRounds: MAX_INPUT_REQUIRED_ROUNDS },
+        ...options.listChanged === undefined ? {} : { listChanged: options.listChanged },
       },
     )
     this.transport = createTransport(config)
@@ -187,6 +200,13 @@ export class McpConnection {
   /** Latest connection state, read by `/mcp-status`. */
   get status(): ServerState {
     return this.currentStatus
+  }
+
+  /** Update the tool count shown by `/mcp-status` after a list change. */
+  setToolCount(count: number): void {
+    if (this.currentStatus.state === 'connected') {
+      this.currentStatus = { state: 'connected', tools: count }
+    }
   }
 
   /** Protocol revision negotiated by the SDK, when connected. */

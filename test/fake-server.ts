@@ -69,6 +69,10 @@ export interface FakeServerOptions {
   resources?: boolean
   /** Register demo prompts (default true); false omits the prompts capability entirely. */
   prompts?: boolean
+  /** Advertise listChanged, open subscription support, and expose mutate_tools. */
+  listChanged?: boolean
+  /** Shared across per-request HTTP server instances so the dynamic list survives. */
+  listChangedState?: { dynamicTool: boolean }
 }
 
 async function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -91,9 +95,9 @@ export function createFakeServer(options: FakeServerOptions = {}): McpServer {
     { name: 'dsh-mcp-client-fake', version: '1.0.0' },
     {
       capabilities: {
-        tools: {},
-        ...(options.resources === false ? {} : { resources: {} }),
-        ...(options.prompts === false ? {} : { prompts: {} }),
+        tools: options.listChanged === true ? { listChanged: true } : {},
+        ...(options.resources === false ? {} : { resources: options.listChanged === true ? { listChanged: true } : {} }),
+        ...(options.prompts === false ? {} : { prompts: options.listChanged === true ? { listChanged: true } : {} }),
       },
     },
   )
@@ -412,6 +416,32 @@ export function createFakeServer(options: FakeServerOptions = {}): McpServer {
     return { content: [{ type: 'text' as const, text: JSON.stringify(result) }] }
   })
 
+  if (options.listChanged === true) {
+    const dynamicState = options.listChangedState ?? { dynamicTool: false }
+    let dynamicTool: { remove(): void } | undefined
+    const registerDynamic = (): void => {
+      dynamicTool = server.registerTool('dynamic_tool', {
+        description: 'A tool registered after the initial tools/list.',
+      }, async () => ({ content: [{ type: 'text' as const, text: 'dynamic' }] }))
+      dynamicState.dynamicTool = true
+    }
+    if (dynamicState.dynamicTool) registerDynamic()
+
+    server.registerTool('mutate_tools', {
+      description: 'Add or remove dynamic_tool, then send notifications/tools/list_changed.',
+    }, async () => {
+      if (dynamicTool === undefined) {
+        registerDynamic()
+      } else {
+        dynamicTool.remove()
+        dynamicTool = undefined
+        dynamicState.dynamicTool = false
+      }
+      server.sendToolListChanged()
+      return { content: [{ type: 'text' as const, text: JSON.stringify({ dynamic: dynamicState.dynamicTool }) }] }
+    })
+  }
+
   return server
 }
 
@@ -431,6 +461,8 @@ export async function runStdioServer(mode: 'modern' | 'legacy', options: FakeSer
 
 export interface FakeHttpServer {
   url: string
+  /** Publish through the shared handler bus (modern subscription streams). */
+  notifyToolsChanged?(): void
   close(): Promise<void>
 }
 
@@ -492,7 +524,10 @@ function serveFetch(handler: (request: Request) => Promise<Response>): Promise<F
  * - `legacy`: the 2025-era stateless fallback only
  * - `unauthorized`: always answers HTTP 401
  */
-export async function startFakeHttpServer(mode: 'modern' | 'legacy' | 'unauthorized' = 'modern'): Promise<FakeHttpServer> {
+export async function startFakeHttpServer(
+  mode: 'modern' | 'legacy' | 'unauthorized' = 'modern',
+  options: FakeServerOptions = {},
+): Promise<FakeHttpServer> {
   if (mode === 'unauthorized') {
     return await serveFetch(async () => new Response('Unauthorized', {
       status: 401,
@@ -501,10 +536,11 @@ export async function startFakeHttpServer(mode: 'modern' | 'legacy' | 'unauthori
   }
 
   if (mode === 'modern') {
-    const mcp = createMcpHandler(factory, { legacy: 'stateless' })
+    const mcp = createMcpHandler(() => createFakeServer(options), { legacy: 'stateless' })
     const started = await serveFetch(request => mcp.fetch(request))
     return {
       ...started,
+      notifyToolsChanged: () => mcp.notify.toolsChanged(),
       close: async () => {
         await mcp.close()
         await started.close()
@@ -512,7 +548,7 @@ export async function startFakeHttpServer(mode: 'modern' | 'legacy' | 'unauthori
     }
   }
 
-  return await serveFetch(legacyStatelessFallback(factory))
+  return await serveFetch(legacyStatelessFallback(() => createFakeServer(options)))
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -521,5 +557,6 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
     empty: process.argv.includes('empty'),
     resources: !process.argv.includes('no-resources'),
     prompts: !process.argv.includes('no-prompts'),
+    listChanged: process.argv.includes('list-changed'),
   })
 }

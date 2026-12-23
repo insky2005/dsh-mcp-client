@@ -14,11 +14,16 @@
  * are conversation templates, not model tools, and are never registered on
  * `ctx.tools`.
  *
- * v0.4 declares the form-mode elicitation capability, routes legacy
+ * v0.4 declares the form/URL elicitation capabilities, routes legacy
  * `elicitation/create` requests and 2026-07-28 `input_required` rounds through
  * the SDK driver, and answers them with DSH's user-questions service.
+ *
+ * v0.5 opts into the SDK listChanged handlers: modern connections auto-open a
+ * subscriptions/listen stream and legacy connections receive the unsolicited
+ * list-changed notifications. Refreshed tools are handed back to the plugin
+ * for atomic re-registration.
  */
-import { type ElicitRequest, type ElicitResult, type GetPromptResult, type ListPromptsResult, type Tool, type Transport } from '@modelcontextprotocol/client';
+import { type ClientOptions, type ElicitRequest, type ElicitResult, type GetPromptResult, type ListPromptsResult, type Tool, type Transport } from '@modelcontextprotocol/client';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { McpResourceProvider } from '@deepseek-ai/dsh-mcp-resources';
 import type { ServerConfig } from './config.js';
@@ -31,6 +36,12 @@ export interface McpConnectionOptions {
      * `input_required` elicitation requests.
      */
     elicit?: (request: ElicitRequest, signal: AbortSignal, agent: Agent | undefined, context: ElicitationContext) => Promise<ElicitResult>;
+    /**
+     * SDK list-changed handlers. Supplying them also opts into the 2026
+     * subscriptions/listen stream (the SDK auto-opens it from the server's
+     * listChanged capabilities) and registers the legacy notification handlers.
+     */
+    listChanged?: ClientOptions['listChanged'];
 }
 /** Per-top-level-request elicitation state. */
 export interface ElicitationContext {
@@ -69,6 +80,8 @@ export declare class McpConnection {
     constructor(name: string, config: ServerConfig, options?: McpConnectionOptions);
     /** Latest connection state, read by `/mcp-status`. */
     get status(): ServerState;
+    /** Update the tool count shown by `/mcp-status` after a list change. */
+    setToolCount(count: number): void;
     /** Protocol revision negotiated by the SDK, when connected. */
     get protocolVersion(): string | undefined;
     /**

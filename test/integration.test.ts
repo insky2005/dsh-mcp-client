@@ -1206,3 +1206,53 @@ describe('conflicts', () => {
     }
   }, 30_000)
 })
+
+describe('list-changed subscriptions', () => {
+  for (const mode of ['modern', 'legacy'] as const) {
+    it(`replaces the registered tool set after a ${mode} tools/list_changed`, async () => {
+      const config = stdioConfig(mode)
+      config.args = [FAKE, mode, 'list-changed']
+      const h = createTestContext()
+      await apply(h.ctx, resolveConfig({ demo: config }))
+      try {
+        expect(h.tools.has('mcp__demo__dynamic_tool')).toBe(false)
+        expect(await statusText(h)).toContain(`demo: connected, ${FAKE_TOOL_NAMES.length + 1} tools`)
+
+        await h.invoke('mcp__demo__mutate_tools')
+        await waitUntil(() => h.tools.has('mcp__demo__dynamic_tool'), 3_000)
+        expect(await statusText(h)).toContain(`demo: connected, ${FAKE_TOOL_NAMES.length + 2} tools`)
+        expect(textOf(await h.invoke('mcp__demo__dynamic_tool'))).toContain('dynamic')
+
+        await h.invoke('mcp__demo__mutate_tools')
+        await waitUntil(() => !h.tools.has('mcp__demo__dynamic_tool'), 3_000)
+        expect(await statusText(h)).toContain(`demo: connected, ${FAKE_TOOL_NAMES.length + 1} tools`)
+        expect(h.tools.has('mcp__demo__echo')).toBe(true)
+      } finally {
+        await h.dispose()
+      }
+    }, 30_000)
+  }
+})
+
+describe('list-changed subscriptions over Streamable HTTP', () => {
+  it('replaces tools after a modern HTTP subscriptions/listen tools/list_changed', async () => {
+    const server = await startFakeHttpServer('modern', {
+      listChanged: true,
+      listChangedState: { dynamicTool: false },
+    })
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({ demo: httpConfig(server.url) }))
+    try {
+      expect(h.tools.has('mcp__demo__dynamic_tool')).toBe(false)
+      await h.invoke('mcp__demo__mutate_tools')
+      // In the per-request HTTP model the shared bus, not an individual
+      // McpServer instance, feeds open subscriptions/listen streams.
+      server.notifyToolsChanged?.()
+      await waitUntil(() => h.tools.has('mcp__demo__dynamic_tool'), 5_000)
+      expect(h.tools.has('mcp__demo__echo')).toBe(true)
+    } finally {
+      await h.dispose()
+      await server.close()
+    }
+  }, 30_000)
+})

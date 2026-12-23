@@ -4,7 +4,7 @@
 
 - 包名：`@insky2005/dsh-mcp-client`
 - 插件行 id：`insky2005-dsh-mcp-client`
-- v0.4 范围：**tools + resources + prompts + elicitation（form + URL） + `/mcp-status`**，同时支持 **stdio** 和 **streamable-http**
+- v0.5 范围：在 v0.4 基础上增加 **list-changed subscriptions**：**tools + resources + prompts + elicitation（form + URL） + subscriptions + `/mcp-status`**，同时支持 **stdio** 和 **streamable-http**
 
 ## 安装
 
@@ -14,7 +14,7 @@
 
 ```sh
 npm pack
-dsh plugin --profile desktop add ./insky2005-dsh-mcp-client-0.4.0.tgz
+dsh plugin --profile desktop add ./insky2005-dsh-mcp-client-0.5.0.tgz
 ```
 
 安装后可确认插件行显示正常，并在新会话中输入 `/mcp-status`。
@@ -63,7 +63,7 @@ dsh plugin --profile desktop add ./insky2005-dsh-mcp-client-0.4.0.tgz
 
 未知字段会报配置校验错误。stdio 子进程的环境不是整个 `process.env`，而是 `@deepseek-ai/dsh-subprocess` 的 `scrubbedParentEnv()` 再合并用户配置的 `env`。
 
-v0.4 **不支持**：OAuth、`${credential:...}` 模板、`toolLoading: on-demand`、自动重连、`enabled` 开关；也不支持 resource subscriptions、prompt list-changed 通知和 tasks。
+v0.5 **不支持**：OAuth、`${credential:...}` 模板、`toolLoading: on-demand`、自动重连、`enabled` 开关；也不支持按 URI 的 `resources/subscribe` 更新通知和 tasks（list-changed 订阅已支持）。
 
 ## 工具命名
 
@@ -97,7 +97,7 @@ profile 里挂载了 DSH 的 `mcp-resources` 服务时，它会提供三个共�
 
 - 服务器没有声明 `resources` capability 时，两个 list 请求返回空列表，`read_mcp_resource` 会返回可读错误。
 - 读到的 resource 文本会进入模型上下文；它和工具结果一样都是服务器提供的不可信内容。二进制 `blob` 保留在 JSON canonical 结果里，DSH 渲染为长度描述，不会投影成原生图片/音频。
-- v0.4 不支持 resource 订阅或更新通知；需要新内容时重新 list/read。
+- v0.5 会订阅 `resources/list_changed`（server 声明 capability 时）；DSH 的 resource provider 每次 list/read 都直接向 server 请求，所以无需重建 provider，下一次 list 会看到新列表。不支持按 URI 的 `resources/subscribe` / `notifications/resources/updated`。
 - profile 没有挂载 `mcpResources` 服务时，插件仍然提供 tools 和 `/mcp-status`，只是不注册 resource provider。
 
 ## Prompts
@@ -133,7 +133,7 @@ MCP prompt 是**用户触发**的对话模板，不注册成模型工具，也�
 - 服务器没有声明 `prompts` capability 时：列出 prompts 返回空列表，加载 prompt 返回可读错误。
 - 非文本 prompt 内容：`image`/`audio` 只显示可读占位符（不附带原始 base64），`resource_link` 和嵌入文本 resource 会转成可读文本，嵌入的二进制 resource 只显示长度。
 - prompt 内容是不可信的服务器提供文本；通过普通用户消息进入模型上下文，不是 system 指令。
-- v0.4 不支持 prompt list-changed 订阅；需要最新内容时重新执行命令。
+- v0.5 会订阅 `prompts/list_changed`；`/mcp-prompt` 每次执行都重新 list，没有本地缓存需要更新。
 
 ## Elicitation（v0.4）
 
@@ -174,7 +174,7 @@ MCP server 可以在 tool call、resource 请求或 prompt 请求期间请求用
 - `mcp__demo2025__elicit_url`：Accept 后显示 `waiting for completion` 等待面板；收到 completion notification 后自动关闭；`Reopen URL` / `Skip confirmation` 可用。
 - detail 里的 URL consent 链接点击后直接作为 `accept` 回答，并关闭原来的问题面板。
 
-自动测试在 `test/integration.test.ts` 中覆盖同样的流程；版本号保持 `0.4.0`。
+自动测试在 `test/integration.test.ts` 中覆盖同样的流程；版本号为 `0.5.0`。
 
 ### 2026-07-28 URL-mode 示例
 
@@ -251,6 +251,23 @@ server.registerTool('elicit_url', { description: 'Request a URL elicitation' }, 
 
 当前 desktop profile 的 `demo` 和 `demo2026` server 都以 `modern` 模式运行；可以直接调用 `mcp__demo__elicit_url` 或 `mcp__demo2026__elicit_url` 看这个 2026 示例。另配了 `demo2025`（legacy 模式）作为对照：调用 `mcp__demo2025__elicit_url` 可看到 Accept 后的 `waiting for completion` 等待屏。`demo2025` 的 fake server 设置了 `FAKE_URL_DELAY_MS=5000`，让等待屏停留 5 秒；fake server 默认仍是 250ms。`demo` 本来就已经是 2026，所以它和 `demo2026` 界面完全一样，只是名字不同。
 
+## Subscriptions（v0.5）
+
+当 server 声明对应 `listChanged` capability 时，插件会按协商到的协议自动订阅变更：
+
+- **2026-07-28**：SDK 在 connect 后发起 `subscriptions/listen`（filter 只启用 server 声明的 `toolsListChanged` / `promptsListChanged` / `resourcesListChanged`）。
+- **2025-11-25**：注册 legacy 的 `notifications/tools/list_changed`、`prompts/list_changed`、`resources/list_changed`。
+- 两种协议的变更通知共用一个重试机制：SDK 重新拉取列表（默认 300ms debounce），然后决定要不要更新插件状态。
+
+实际处理：
+
+- **tools/list_changed**：用最新的 `tools/list` 重新构建全部 DSH tool definitions，再同步**整组替换** `ctx.tools` 中这台 server 的注册——旧工具注销、新工具注册，`/mcp-status` 的工具数也同步更新。新列表构建失败不会留下半套工具；注册失败会尝试恢复旧集合，并记录 warning。
+- **prompts/list_changed / resources/list_changed**：不需要重建本地对象。`/mcp-prompt` 和 DSH resource provider 每次调用都实时 list，收到的变更会在下一次调用时体现。
+- 仅支持 list-changed 订阅；按 URI 的 `resources/subscribe` / `notifications/resources/updated` 不支持。
+- 订阅流断开后不会自动 re-listen；连接进入 `failed` 后按现有生命周期重载。
+
+假 server 可用 `list-changed` 模式验证：它声明 `listChanged`，并暴露 `mutate_tools` 工具，调用一次会注册/卸载 `dynamic_tool` 并发送 `tools/list_changed`。当前 desktop profile 的 `demo2026` 和 `demo2025` 已加上 `list-changed` 参数，可以直接调用 `mcp__demo2026__mutate_tools` 或 `mcp__demo2025__mutate_tools` 观察 `dynamic_tool` 的出现/消失；`demo` 是不带订阅的普通 2026 对照。测试还覆盖了 stdio 与 Streamable HTTP 的 modern 订阅、以及 legacy 通知。
+
 ## 同名 server 与冲突
 
 同一个 `serverName` 只能归一个 MCP 插件管：
@@ -294,4 +311,4 @@ npm pack --dry-run
 
 源码在 `src/`：`index.ts`（插件入口）、`config.ts`（配置 schema）、`connection.ts`（官方 SDK 连接与 tool/resource/prompt/elicitation 请求）、`naming.ts`（公开工具名）、`tools.ts`（tools 桥接与事务性注册）、`prompts.ts`（`/mcp-prompt` 与 prompt 渲染）、`elicitation.ts`（elicitation schema → userQuestions 映射）、`status.ts`（`/mcp-status`）、`url-open.ts`（host 默认浏览器打开）、`url-consent.ts`（一次性 URL consent 路由）。测试使用官方 SDK 写的假 MCP server（`test/fake-server.ts`）：`modern` 只接受 2026 协议，`legacy` 走旧协议；它同时提供 text、blob、template、会失败的 resource，text、多角色、非文本内容的 prompts，以及 form / URL elicitation 与 MRTR 工具；HTTP 由 `createMcpHandler` / `legacyStatelessFallback` 提供。
 
-发布前先完成本地目录和 tarball 验证。`npm pack --dry-run` 应包含 `lib/`、`cordis.patch.yml`、`locale/*.json`、`icon.svg` 和 `README.md`。发布命令为 `npm publish --access public`；v0.4 尚未自动发布。
+发布前先完成本地目录和 tarball 验证。`npm pack --dry-run` 应包含 `lib/`、`cordis.patch.yml`、`locale/*.json`、`icon.svg` 和 `README.md`。发布命令为 `npm publish --access public`；v0.5.0 尚未自动发布。

@@ -166,6 +166,81 @@ MCP server 可以在 tool call、resource 请求或 prompt 请求期间请求用
 - URL 的“默认浏览器”是 DSH host 所在机器的默认浏览器，适用于 Desktop；远程 Web 部署可能在用户浏览器而不是 host 上，v0.4 暂未区分。
 - 没有 `userQuestions` 服务时不安装 handler、不声明 elicitation capability，其它功能照常可用。
 
+### 2026-07-28 URL-mode 示例
+
+仓库里的假 server 在 `modern` 模式下就是一份 2026 URL elicitation 示例，对应 `test/fake-server.ts` 的 `elicit_url` 工具。配置一个 modern 的 demo server 后调用它：
+
+```yaml
+- id: insky2005-dsh-mcp-client
+  name: '@insky2005/dsh-mcp-client'
+  config:
+    servers:
+      demo2026:
+        transport: stdio
+        command: node
+        args: ['/absolute/path/test/fake-server.ts', 'modern']
+```
+
+```text
+mcp__demo2026__elicit_url {}
+```
+
+实际流程：
+
+1. server 返回 2026 `input_required`，里面是 `inputRequired.elicitUrl(...)` 的 `url` 请求，`requestState` 为 `stage=url:consent`。
+2. 客户端显示 `MCP server “demo2026” wants to open a URL`，带 server message、完整 URL 和 `Accept` / `Decline`。
+3. 用户选 `Accept`（或点击 URL）：客户端用默认浏览器打开 URL，并在重试时发送：
+
+   ```json
+   {
+     "inputResponses": {
+       "url": { "action": "accept" }
+     },
+     "requestState": "stage=url:consent"
+   }
+   ```
+
+4. 假 server 模拟“用户还没完成”：250ms 后再次返回**同一个 URL** 的 `input_required`，`requestState` 为 `stage=url:wait`。
+5. 客户端复用这次顶层请求内已同意的 URL consent，**不再弹问题或打开浏览器**，直接再返回 `accept`。
+6. server 返回最终结果（假 server 的文本是 `{"state":"completed","view":...}`）。
+
+2026-07-28 没有 `elicitationId`，也没有 `notifications/elicitation/complete`，所以这条路径没有 `waiting for completion` 等待屏；等待由 `input_required` 重试和同 URL consent 复用推进。
+
+假 server 里对应的最小服务端逻辑：
+
+```ts
+import { inputRequired, inputResponse } from '@modelcontextprotocol/server'
+
+server.registerTool('elicit_url', { description: 'Request a URL elicitation' }, async (ctx) => {
+  const request = () => inputRequired.elicitUrl({
+    message: 'Please open the authorization page.',
+    url: 'https://example.test/authorize',
+  })
+
+  if (ctx.mcpReq.inputResponses === undefined) {
+    return inputRequired({
+      inputRequests: { url: request() },
+      requestState: 'stage=url:consent',
+    })
+  }
+
+  const view = inputResponse(ctx.mcpReq.inputResponses, 'url')
+  if (view.kind !== 'elicit' || view.action !== 'accept') {
+    return { content: [{ type: 'text', text: JSON.stringify({ state: 'stopped', view }) }] }
+  }
+  if (ctx.mcpReq.requestState<string>() === 'stage=url:consent') {
+    await sleep(250, ctx.mcpReq.signal) // 模拟等待浏览器里的带外操作
+    return inputRequired({
+      inputRequests: { url: request() },
+      requestState: 'stage=url:wait',
+    })
+  }
+  return { content: [{ type: 'text', text: JSON.stringify({ state: 'completed', view }) }] }
+})
+```
+
+当前 desktop profile 的 `demo` server 已经以 `modern` 模式运行，因此可以直接调用 `mcp__demo__elicit_url` 看这个 2026 示例；若要单独再加一个，使用上面的 `demo2026` 配置即可。
+
 ## 同名 server 与冲突
 
 同一个 `serverName` 只能归一个 MCP 插件管：

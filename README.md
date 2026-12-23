@@ -63,7 +63,7 @@ dsh plugin --profile desktop add ./insky2005-dsh-mcp-client-0.6.0.tgz
 
 未知字段会报配置校验错误。stdio 子进程的环境不是整个 `process.env`，而是 `@deepseek-ai/dsh-subprocess` 的 `scrubbedParentEnv()` 再合并用户配置的 `env`。
 
-v0.6 **不支持**：OAuth、`${credential:...}` 模板、`toolLoading: on-demand`、自动重连、`enabled` 开关；也不支持按 URI 的 `resources/subscribe` 更新通知。2026 Tasks 扩展已支持；2025-11-25 的旧 Tasks 语义不支持。
+v0.6 **不支持**：OAuth、`${credential:...}` 模板、`toolLoading: on-demand`、自动重连、`enabled` 开关；也不支持按 URI 的 `resources/subscribe` 更新通知。2026 Tasks 扩展和 2025-11-25 legacy Tasks 均已支持。
 
 ## 工具命名
 
@@ -270,7 +270,7 @@ server.registerTool('elicit_url', { description: 'Request a URL elicitation' }, 
 
 ## Tasks（v0.6）
 
-已升级官方 SDK 到 2.6.0，并接入 MCP `2026-07-28` 的 **Tasks 扩展**（`io.modelcontextprotocol/tasks`）：
+已升级官方 SDK 到 2.6.0，并接入 MCP `2026-07-28` 的 **Tasks 扩展**（`io.modelcontextprotocol/tasks`）以及 `2025-11-25` 的 legacy Tasks 语义：
 
 - client 在 2026 请求的 capabilities 中声明 `io.modelcontextprotocol/tasks`；`tools/call` 可以返回 `resultType: "task"`。
 - 插件按 `pollIntervalMs` 用 `tasks/get` 轮询，直到 `completed` / `failed` / `cancelled`。
@@ -279,9 +279,18 @@ server.registerTool('elicit_url', { description: 'Request a URL elicitation' }, 
 - 调用方取消、`toolCallTimeoutMs` 到期，或无法回答 input 时，best-effort 发送 `tasks/cancel`，原工具调用失败。
 - 整个等待仍受 `toolCallTimeoutMs` 约束；长任务请把这台 server 的超时调大。v0.6 不持久化 taskId，没有进程重启恢复；只轮询，不订阅 `notifications/tasks`。
 - v0.6 **不把 MCP task 映射为 DSH job**（`ctx.jobs`）；决策和取舍见 [ADR 0001](docs/adr/0001-tasks-extension.md)。
-- 只支持 2026-07-28 的 Tasks 扩展；2025-11-25 的旧 Tasks 语义（task-augmented request）不支持。
 
-假 server 的 `tasks` 模式提供 `task_echo` / `task_input` / `task_fail` / `task_slow` 工具，可用于手动验证完成、`input_required`、失败与取消。当前 desktop profile 的 `demo2026` 已同时启用 `list-changed` 和 `tasks`。
+### 2025-11-25 legacy Tasks
+
+- client 在 2025 连接上声明 legacy `tasks.cancel` capability（不声明 task-augmented 的入站 elicitation/sampling request）。
+- 只有同时满足 `server.tasks.requests.tools.call` 存在、且 tool 的 `execution.taskSupport === 'required'` 时，才把 `tools/call` 改为带 `task: {}` 的 task-augmented 请求；`optional` 仍走普通调用。
+- server 返回 `CreateTaskResult`（`{ task: { taskId, status, ttl, pollInterval, ... } }`）后，按 `pollInterval` 用 `tasks/get` 轮询。
+- 见到 `input_required` 时调用 `tasks/result`；server 在此期间发来的普通 `elicitation/create` 请求（`_meta` 带 `io.modelcontextprotocol/related-task`）沿用同一个 `ctx.userQuestions` 流程。`tasks/result` 最终返回原始请求的 `CallToolResult`。
+- caller 取消或 `toolCallTimeoutMs` 到期时 best-effort 发送 `tasks/cancel`。
+- 2025 `tasks/list` 未实现；SDK 2.6 对 legacy Tasks 只有 wire types、没有 runtime，因此这条路径由 `legacy-tasks.ts` 的 zod schema 和自定义 `request(request, schema)` 适配。
+- 测试使用 `test/legacy-task-server.ts`（低层 stdio `Server`，支持 `legacy_task_echo` 的 required task 流程，以及 `legacy_task_input` 经 `tasks/result` 触发的 elicitation）。
+
+假 server 的 `tasks` 模式提供 `task_echo` / `task_input` / `task_fail` / `task_slow` 工具，可用于手动验证 2026 的完成、`input_required`、失败与取消。当前 desktop profile 的 `demo2026` 已同时启用 `list-changed` 和 `tasks`。2025 legacy 的 fake server 是 `test/legacy-task-server.ts`，用 `node test/legacy-task-server.ts` 的 stdio server 可验证 legacy 路径；当前 desktop profile 的 `demo2025tasks` 已配置它，可直接调用 `mcp__demo2025tasks__legacy_task_echo` / `mcp__demo2025tasks__legacy_task_input`。
 
 ## 同名 server 与冲突
 

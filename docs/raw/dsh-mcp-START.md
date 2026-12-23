@@ -420,7 +420,7 @@ dsh plugin --profile desktop add ./insky2005-dsh-mcp-client-0.1.0.tgz
 - **v0.3 prompts**：`client.listPrompts()` / `getPrompt()`；`/mcp-prompt` slash command 或选择器；不注册成模型工具。结果通过 `agent.followup(...)` 作为用户消息进入会话。
 - **v0.4 MRTR / elicitation**：`resultType: 'input_required'` → `ctx.userQuestions.ask()` → 带 `inputResponses` 重试原请求；只在该声明时才在 capabilities 里声明；限制轮数、超时、取消。
 - **v0.5 subscriptions**：`client.listen(filter)`（modern）与 `listChanged`（legacy）分支；更新后原子替换工具注册。
-- **v0.6 tasks**：官方扩展 `io.modelcontextprotocol/tasks`；先写 ADR，接 DSH 的 job 生命周期。
+- **v0.6 tasks**：官方扩展 `io.modelcontextprotocol/tasks` 与 2025-11-25 legacy Tasks；先写 ADR，接 DSH 的 job 生命周期。
 - **之后**：OAuth、凭据模板、自动重连、on-demand tool loading、`enabled` 开关、管理 UI。
 - **1.0**：留到对外 API 与行为稳定后再发；不再因为增加一个功能就跳到 1.0。
 - **不做**：Roots、Sampling（2026-07-28 已弃用）；MCP Apps（独立工程）；任何自动批准 elicitation。

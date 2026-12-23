@@ -55,3 +55,14 @@ DSH 自己也有一套 `ctx.jobs` 后台任务 registry（`dsh-jobs` / `dsh-tool
 - 没有 task 重启恢复（这是协议 SHOULD，不是 MUST）。
 - 如果之后确实需要“任务在后台继续、模型先做别的”，再接 `ctx.jobs`；届时仍需
   解决 CallToolResult → job output 的建模，不应在 v0.6.0 草率引入第二套生命周期。
+
+
+## Addendum（2025-11-25 legacy Tasks）
+
+后续补充了 2025-11-25 的 legacy Tasks 语义，也沿用上面的 inline polling 决策：
+
+- 只在 server `tasks.requests.tools.call` 存在且 tool `execution.taskSupport: required` 时，发送带 `task: {}` 的 `tools/call`。
+- 轮询 `tasks/get`；`input_required` 时调用 `tasks/result`，server 发来的普通 `elicitation/create` 请求仍由 `ctx.userQuestions` 处理；`tasks/result` 返回最终 `CallToolResult`。
+- 超时/取消时 best-effort 调用 legacy `tasks/cancel`。
+- SDK 2.6 对 2025 Tasks 只有类型/wire schemas，没有 runtime；本插件在 `src/legacy-tasks.ts` 写 zod result schema，并通过带 result schema 的 `Client.request(request, schema)` 适配。
+- 仍然不把 task 映射成 DSH job；仍不持久化 taskId。

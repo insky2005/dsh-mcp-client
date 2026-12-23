@@ -114,7 +114,15 @@ export declare class McpConnection {
      * Forward one `tools/call`, combining the caller's cancellation with a
      * per-call timeout. Errors always name the server and upstream tool.
      */
-    callTool(rawName: string, args: Record<string, unknown>, signal: AbortSignal, agent?: Agent): Promise<unknown>;
+    callTool(rawName: string, args: Record<string, unknown>, signal: AbortSignal, agent?: Agent, taskSupport?: 'required' | 'optional' | 'forbidden'): Promise<unknown>;
+    /** Whether this legacy tool is required to run as a task by both server and tool metadata. */
+    private useLegacyTaskSupport;
+    /** Send a 2025-11-25 task-augmented tools/call when the tool requires task support. */
+    private callLegacyTask;
+    /** Poll tasks/get for a 2025 task; tasks/result delivers input requests and the final result. */
+    private followLegacyTask;
+    /** Best-effort 2025 tasks/cancel after an interrupted task wait. */
+    private cancelLegacyTask;
     /** Best-effort tasks/cancel after an interrupted wait. */
     private cancelTask;
     /**

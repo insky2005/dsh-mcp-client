@@ -47,6 +47,7 @@ import type { McpResourceProvider, McpResourceRequest } from '@deepseek-ai/dsh-m
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
 import type { ServerConfig } from './config.js'
 import { describeError } from './errors.js'
+import { LegacyCallToolResponseSchema, LegacyTaskResultSchema, LegacyTaskSchema, type LegacyTask } from './legacy-tasks.js'
 import type { ServerState } from './status.js'
 import { CLIENT_NAME, CLIENT_VERSION } from './version.js'
 
@@ -54,6 +55,25 @@ type ResourceResult = Awaited<ReturnType<McpResourceProvider['request']>>
 
 /** Maximum SDK input-required retry rounds for one MCP request. */
 const MAX_INPUT_REQUIRED_ROUNDS = 10
+
+/** Delay a polling loop without swallowing the caller's abort reason. */
+function waitForSignal(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason)
+      return
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(signal.reason)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
 
 /** A per-request timeout large enough that the plugin's own timer is the only deadline. */
 const SDK_TIMEOUT_DISABLED_MS = 2_147_483_647
@@ -153,8 +173,13 @@ export class McpConnection {
       { name: CLIENT_NAME, version: CLIENT_VERSION },
       {
         // Only claim elicitation when a handler is actually installed. No
-        // sampling or roots support is declared.
-        capabilities: options.elicit === undefined ? {} : { elicitation: { form: {}, url: {} } },
+        // sampling or roots support is declared. The legacy Tasks capability
+        // advertises cancellation (legacy task-augmented tools/call itself is
+        // requested with a per-request `task` field, not a client capability).
+        capabilities: {
+          ...options.elicit === undefined ? {} : { elicitation: { form: {}, url: {} } },
+          tasks: { cancel: {} },
+        },
         // The SDK defaults to the legacy 2025 handshake. Opt into probing
         // `server/discover` first so both 2026-07-28 and older servers work.
         versionNegotiation: { mode: 'auto' },
@@ -431,12 +456,88 @@ export class McpConnection {
     args: Record<string, unknown>,
     signal: AbortSignal,
     agent?: Agent,
+    taskSupport?: 'required' | 'optional' | 'forbidden',
   ): Promise<unknown> {
     return await this.runRequest(signal, `tool "${rawName}"`, agent, async options => {
+      if (this.useLegacyTaskSupport(taskSupport)) {
+        return await this.callLegacyTask(rawName, args, options.signal, options)
+      }
       const outcome = await this.tasks.callTool({ name: rawName, arguments: args }, options)
       if (outcome.kind === 'result') return outcome.result
       return await this.followTask(outcome.task.taskId, agent, options.signal)
     })
+  }
+
+  /** Whether this legacy tool is required to run as a task by both server and tool metadata. */
+  private useLegacyTaskSupport(taskSupport: 'required' | 'optional' | 'forbidden' | undefined): boolean {
+    if (this.client.getProtocolEra() !== 'legacy') return false
+    if (taskSupport !== 'required') return false
+    const capabilities = this.client.getServerCapabilities() as
+      | { tasks?: { requests?: { tools?: { call?: unknown } } } }
+      | undefined
+    return capabilities?.tasks?.requests?.tools?.call !== undefined
+  }
+
+  /** Send a 2025-11-25 task-augmented tools/call when the tool requires task support. */
+  private async callLegacyTask(
+    rawName: string,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+    requestOptions: { signal: AbortSignal; timeout: number },
+  ): Promise<unknown> {
+    const response = await this.client.request(
+      { method: 'tools/call', params: { name: rawName, arguments: args, task: {} } },
+      LegacyCallToolResponseSchema,
+      requestOptions,
+    )
+    const task = (response as { task?: LegacyTask }).task
+    if (task === undefined) return response as unknown as CallToolResult
+    return await this.followLegacyTask(task, signal, requestOptions)
+  }
+
+  /** Poll tasks/get for a 2025 task; tasks/result delivers input requests and the final result. */
+  private async followLegacyTask(
+    initialTask: LegacyTask,
+    signal: AbortSignal,
+    requestOptions: { signal: AbortSignal; timeout: number },
+  ): Promise<CallToolResult> {
+    const taskId = initialTask.taskId
+    let task = initialTask
+    try {
+      while (true) {
+        if (task.status === 'input_required' || task.status === 'completed'
+          || task.status === 'failed' || task.status === 'cancelled') {
+          // tasks/result blocks until terminal and, while waiting on an
+          // input_required task, lets the server send its elicitation requests.
+          return await this.client.request(
+            { method: 'tasks/result', params: { taskId } },
+            LegacyTaskResultSchema,
+            requestOptions,
+          ) as unknown as CallToolResult
+        }
+        const delayMs = Math.max(0, task.pollInterval ?? 1_000)
+        await waitForSignal(delayMs, signal)
+        task = await this.client.request(
+          { method: 'tasks/get', params: { taskId } },
+          LegacyTaskSchema,
+          requestOptions,
+        )
+      }
+    } catch (error) {
+      this.cancelLegacyTask(taskId)
+      throw error
+    }
+  }
+
+  /** Best-effort 2025 tasks/cancel after an interrupted task wait. */
+  private cancelLegacyTask(taskId: string): void {
+    const capabilities = this.client.getServerCapabilities() as { tasks?: { cancel?: unknown } } | undefined
+    if (capabilities?.tasks?.cancel === undefined) return
+    void this.client.request(
+      { method: 'tasks/cancel', params: { taskId } },
+      LegacyTaskSchema,
+      { signal: AbortSignal.timeout(2_000) },
+    ).catch(() => undefined)
   }
 
   /** Best-effort tasks/cancel after an interrupted wait. */

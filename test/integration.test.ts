@@ -25,6 +25,7 @@ beforeEach(() => {
 })
 
 const FAKE = fileURLToPath(new URL('./fake-server.ts', import.meta.url))
+const LEGACY_TASK_SERVER = fileURLToPath(new URL('./legacy-task-server.ts', import.meta.url))
 
 type SchemaResult = { value?: ConfigShape; issues?: Array<{ message: string }> }
 
@@ -1328,6 +1329,58 @@ describe('tasks extension cancellation and failure', () => {
       const running = h.invoke('mcp__demo__task_slow', {}, controller.signal)
       setTimeout(() => controller.abort(), 30)
       await expect(running).rejects.toThrow(/was cancelled/)
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+})
+
+
+describe('legacy 2025 tasks', () => {
+  function legacyTaskConfig(extra: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      transport: 'stdio',
+      command: process.execPath,
+      args: [LEGACY_TASK_SERVER],
+      toolCallTimeoutMs: 10_000,
+      ...extra,
+    }
+  }
+
+  it('augments a taskSupport:required tools/call and reads the result with tasks/result', async () => {
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({ demo: legacyTaskConfig() }))
+    try {
+      expect(textOf(await h.invoke('mcp__demo__legacy_task_echo'))).toContain('legacy-task-complete')
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('fails a legacy task tool call at the tool deadline', async () => {
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({ demo: legacyTaskConfig({ toolCallTimeoutMs: 20 }) }))
+    try {
+      await expect(h.invoke('mcp__demo__legacy_task_echo')).rejects.toThrow(/timed out after 20 ms/)
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('calls tasks/result on input_required and answers the related elicitation request', async () => {
+    const questions = createUserQuestionsService(request => ({
+      answers: request.questions.map(question => ({
+        id: question.id,
+        selected: [],
+        custom: 'legacy-task-value',
+      })),
+    }))
+    const h = createTestContext({ userQuestions: questions.service, agent: TEST_AGENT })
+    await apply(h.ctx, resolveConfig({ demo: legacyTaskConfig() }))
+    try {
+      expect(textOf(await h.invoke('mcp__demo__legacy_task_input'))).toContain('legacy-task-input:legacy-task-value')
+      expect(questions.requests).toHaveLength(1)
+      expect(questions.requests[0]!.questions[0]!.question).toContain('Provide a value for the legacy task.')
     } finally {
       await h.dispose()
     }

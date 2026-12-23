@@ -37,7 +37,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@modelcontextprotocol/client": "2.6.0"
+    "@modelcontextprotocol/client": "2.6.0",
+    "zod": "^4.6.7"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.2.1",
@@ -65,8 +66,7 @@
     "@modelcontextprotocol/server": "2.6.0",
     "@types/node": "^24.0.0",
     "typescript": "^5.9.0",
-    "vitest": "^3.2.4",
-    "zod": "^4.6.6"
+    "vitest": "^3.2.4"
   },
   "publishConfig": {
     "access": "public"

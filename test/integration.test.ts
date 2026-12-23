@@ -868,8 +868,9 @@ describe('elicitation', () => {
       expect(openUrlMock).toHaveBeenCalledWith('https://example.test/authorize')
       const question = questions.requests[0]!.questions[0]!
       expect(question.question).toContain('Please open the authorization page.')
-      expect(question.question).toContain('Open the link in your browser')
-      expect(question.detail).toContain('Target domain: example.test')
+      expect(question.question).toContain('Choose Continue to open this URL in your default browser.')
+      expect(question.detail).toContain('Target domain:')
+      expect(question.detail).toContain('example.test')
       expect(question.detail).toContain('https://example.test/authorize')
       expect(question.options?.map(option => option.label)).toEqual(['Continue', 'Decline'])
 

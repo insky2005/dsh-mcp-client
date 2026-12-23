@@ -152,6 +152,8 @@ export interface ElicitationContext {
   acceptedUrls: Set<string>
   /** Resolves after the legacy 2025 completion notification for this URL elicitation. */
   waitForElicitationComplete(elicitationId: string): Promise<void>
+  /** Cancel the in-flight request(s) that initiated this elicitation. */
+  cancelRequest(): void
 }
 
 /** One in-flight request: its caller identity and its pausable wall-clock deadline. */
@@ -161,6 +163,8 @@ interface ActiveRequest {
   pauseTimeout(): () => void
   /** Raise the remaining deadline to at least this many milliseconds. */
   extendTimeout(ms: number): void
+  /** Abort this request from a user-facing cancellation control. */
+  cancel(): void
 }
 
 /** Build the SDK transport for one resolved server config. */
@@ -685,6 +689,7 @@ export class McpConnection {
     const timeoutMs = this.config.toolCallTimeoutMs
     const requestAbort = new AbortController()
     let timedOut = false
+    let cancelledByUser = false
     let timer: ReturnType<typeof setTimeout> | undefined
     let startedAt = Date.now()
     let remaining = timeoutMs
@@ -718,6 +723,11 @@ export class McpConnection {
     const active: ActiveRequest = {
       ...agent === undefined ? {} : { agent },
       extendTimeout,
+      cancel: () => {
+        if (requestAbort.signal.aborted) return
+        cancelledByUser = true
+        requestAbort.abort(new Error(`mcp-client(${this.name}): ${description} was cancelled by the user`))
+      },
       pauseTimeout: () => {
         if (pauseCount === 0) {
           clearTimer()
@@ -757,6 +767,9 @@ export class McpConnection {
     } catch (error) {
       if (signal.aborted) {
         throw new Error(`mcp-client(${this.name}): ${description} was cancelled`, { cause: signal.reason })
+      }
+      if (cancelledByUser) {
+        throw new Error(`mcp-client(${this.name}): ${description} was cancelled by the user`, { cause: error })
       }
       if (timedOut) {
         throw new Error(`mcp-client(${this.name}): ${description} timed out after ${timeoutMs} ms`, { cause: error })
@@ -806,8 +819,9 @@ export class McpConnection {
     context: ElicitationContext
     extendTimeout: (ms: number) => void
   } {
+    const requests = [...this.activeRequests]
     const agents = new Map<Agent['id'], Agent>()
-    for (const request of this.activeRequests) {
+    for (const request of requests) {
       if (request.agent !== undefined) agents.set(request.agent.id, request.agent)
     }
     if (agents.size > 1) {
@@ -816,13 +830,16 @@ export class McpConnection {
         + `${agents.size} different agents are in flight`,
       )
     }
-    const resumers = [...this.activeRequests].map(request => request.pauseTimeout())
+    const resumers = requests.map(request => request.pauseTimeout())
     let resumed = false
     return {
       agent: agents.values().next().value,
       context: {
         acceptedUrls: this.acceptedUrlElicitations,
         waitForElicitationComplete: (elicitationId: string) => this.waitForElicitationComplete(elicitationId),
+        cancelRequest: () => {
+          for (const request of requests) request.cancel()
+        },
       },
       extendTimeout: (ms: number) => {
         for (const request of this.activeRequests) request.extendTimeout(ms)

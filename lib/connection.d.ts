@@ -74,6 +74,8 @@ export interface ElicitationContext {
     acceptedUrls: Set<string>;
     /** Resolves after the legacy 2025 completion notification for this URL elicitation. */
     waitForElicitationComplete(elicitationId: string): Promise<void>;
+    /** Cancel the in-flight request(s) that initiated this elicitation. */
+    cancelRequest(): void;
 }
 /** Build the SDK transport for one resolved server config. */
 export declare function createTransport(config: ServerConfig, authProvider?: AuthProvider): Transport;

@@ -62,6 +62,8 @@ export interface ElicitationAnswerOptions {
   serverName?: string
   /** Wait for the legacy 2025 completion notification of a URL elicitation. */
   waitForElicitationComplete?: (elicitationId: string) => Promise<void>
+  /** Cancel the top-level MCP request that the waiting prompt belongs to. */
+  cancelRequest?: () => void
 }
 
 /**
@@ -323,6 +325,7 @@ function startLegacyUrlWaiting(
   serverName: string | undefined,
   openUrl: (url: string) => Promise<void>,
   waitForElicitationComplete: (id: string) => Promise<void>,
+  cancelRequest: (() => void) | undefined,
 ): void {
   const completed = waitForElicitationComplete(elicitationId)
   const question: AskUserQuestionItem = {
@@ -332,7 +335,7 @@ function startLegacyUrlWaiting(
       : `MCP server “${serverName}” — waiting for completion`,
     question: message,
     detail: `[${url.href}](<${url.href}>)\n\nWaiting for the server to confirm completion…`,
-    options: [{ label: 'Reopen URL' }, { label: 'Skip confirmation' }],
+    options: [{ label: 'Reopen URL' }, { label: 'Cancel tool call' }],
   }
 
   void (async () => {
@@ -352,6 +355,10 @@ function startLegacyUrlWaiting(
             completed.then(() => ({ kind: 'complete' as const })),
           ])
         } catch {
+          // Closing the waiting panel is a cancellation of the original MCP
+          // call, not just a hidden dialog: otherwise the tool stays pending
+          // until its (extended) deadline while no UI can still cancel it.
+          cancelRequest?.()
           return
         }
         if (outcome.kind === 'complete') {
@@ -360,7 +367,10 @@ function startLegacyUrlWaiting(
           return
         }
         const chosen = outcome.value.answers.find(item => item.id === question.id)
-        if (chosen?.selected.includes('Reopen URL') !== true) return
+        if (chosen?.selected.includes('Reopen URL') !== true) {
+          cancelRequest?.()
+          return
+        }
         await openUrl(url.href)
       }
     } catch {
@@ -390,6 +400,7 @@ async function askUrlElicitation(
   serverName: string | undefined,
   elicitationId: string | undefined,
   waitForElicitationComplete: ((elicitationId: string) => Promise<void>) | undefined,
+  cancelRequest: (() => void) | undefined,
 ): Promise<ElicitResult> {
   let url: URL
   try {
@@ -419,7 +430,7 @@ async function askUrlElicitation(
     if (elicitationId !== undefined && waitForElicitationComplete !== undefined) {
       startLegacyUrlWaiting(
         elicitationId, message, url, questioner, signal, agent, timeoutMs, serverName,
-        openUrl, waitForElicitationComplete,
+        openUrl, waitForElicitationComplete, cancelRequest,
       )
     }
     return { action: 'accept' }
@@ -493,6 +504,7 @@ export async function answerElicitation(
       params.message, params.url, questioner, signal, agent,
       elicitationTimeoutFor(1, timeouts), options.acceptedUrls, options.openUrl ?? openExternalUrl,
       options.createUrlConsentLink, options.serverName, elicitationId, options.waitForElicitationComplete,
+      options.cancelRequest,
     )
   }
   if (params.mode !== undefined && params.mode !== 'form') {

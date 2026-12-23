@@ -1203,7 +1203,32 @@ describe('elicitation', () => {
       expect(waiting.header).toBe('MCP server “demo” — waiting for completion')
       expect(waiting.question).toBe('Please open the authorization page.')
       expect(waiting.detail).toContain('Waiting for the server to confirm completion…')
-      expect(waiting.options?.map(option => option.label)).toEqual(['Reopen URL', 'Skip confirmation'])
+      expect(waiting.options?.map(option => option.label)).toEqual(['Reopen URL', 'Cancel tool call'])
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('cancels the in-flight tool call when the waiting panel is closed', async () => {
+    let waitingAsks = 0
+    const questions = createUserQuestionsService((request) => {
+      const question = request.questions[0]!
+      if (question.id === 'mcp-elicitation-url-waiting') {
+        waitingAsks += 1
+        return Promise.reject(new Error('waiting panel closed by the user'))
+      }
+      return { answers: [{ id: question.id, selected: [question.options![0]!.label] }] }
+    })
+    const h = createTestContext({ userQuestions: questions.service, agent: TEST_AGENT })
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy') }))
+    try {
+      const error = await h.invoke('mcp__demo__elicit_url').then(
+        () => undefined,
+        (reason: unknown) => reason as Error,
+      )
+      expect(error).toBeDefined()
+      expect(error!.message).toContain('cancelled by the user')
+      expect(waitingAsks).toBe(1)
     } finally {
       await h.dispose()
     }
@@ -1237,21 +1262,25 @@ describe('elicitation', () => {
     }
   }, 30_000)
 
-  it('stops waiting when Skip confirmation is chosen', async () => {
+  it('cancels the in-flight tool call when Cancel tool call is chosen', async () => {
     let waitingAsks = 0
     const questions = createUserQuestionsService((request) => {
       const question = request.questions[0]!
       if (question.id === 'mcp-elicitation-url-waiting') {
         waitingAsks += 1
-        return { answers: [{ id: question.id, selected: ['Skip confirmation'] }] }
+        return { answers: [{ id: question.id, selected: ['Cancel tool call'] }] }
       }
       return { answers: [{ id: question.id, selected: [question.options![0]!.label] }] }
     })
     const h = createTestContext({ userQuestions: questions.service, agent: TEST_AGENT })
     await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy') }))
     try {
-      const value = await h.invoke('mcp__demo__elicit_url')
-      expect((JSON.parse(textOf(value)) as { action: string }).action).toBe('accept')
+      const error = await h.invoke('mcp__demo__elicit_url').then(
+        () => undefined,
+        (reason: unknown) => reason as Error,
+      )
+      expect(error).toBeDefined()
+      expect(error!.message).toContain('cancelled by the user')
       expect(waitingAsks).toBe(1)
       expect(questions.requests).toHaveLength(2)
       expect(openUrlMock).toHaveBeenCalledTimes(1)

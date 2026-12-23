@@ -221,7 +221,7 @@ MCP server 可以在 tool call、resource 请求或 prompt 请求期间请求用
 - 处理 legacy 2025 server 发来的 `elicitation/create` 请求。
 - **URL mode**：通过 `userQuestions` 显示 Claude 风格的问题：header 为 `MCP server “<server>” wants to open a URL`，question 为 server 的 message，detail 为完整 URL，选项为 `Accept` / `Decline`。选择 `Accept` 后 host 用系统默认浏览器打开 URL（macOS `open` / Linux `xdg-open` / Windows `rundll32`）并返回 `accept`。detail 里的 URL 也可点击：它是 DSH `webServer` 上的一次性 token 路由（`/dsh-mcp-client/url-consent/<token>`），点击本身即算 `accept`（并关闭问题面板），随后 302 到 server 提供的 URL。两种方式都要求显式用户动作；token 只消费一次，目标 URL 存在服务端，不从 query 读取；只接受合法 `https:` 绝对 URL，非法协议会在询问用户前报错。没有 `webServer` 时 detail 退化为不可点击的 URL 文本，仍可用 Accept 自动打开。
 - 2026 的 URL 流程里，server 可能在 out-of-band 完成前再次返回同一个 URL 的 `input_required`；同一顶层请求内已同意过的 URL 会复用 consent，**不再弹问题、也不重复打开浏览器**，直接自动返回 `accept`。返回 accept 后，工具 deadline 至少延长 `elicitationTimeoutMs`，给浏览器里的外部操作留时间。
-- legacy 2025 URL（带 `elicitationId`）：用户 Accept 后会再显示一个 Claude 风格的等待问题：header 为 `MCP server “<server>” — waiting for completion`，question 为 server message，detail 为 URL 和 `Waiting for the server to confirm completion…`，选项 `Reopen URL` / `Skip confirmation`。收到 `notifications/elicitation/complete` 后自动关闭等待面板；`Reopen URL` 重新打开浏览器，`Skip confirmation` 停止等待。2026 没有该通知，靠 `input_required` 重试推进，不显示这个等待问题。
+- legacy 2025 URL（带 `elicitationId`）：用户 Accept 后会再显示一个 Claude 风格的等待问题：header 为 `MCP server “<server>” — waiting for completion`，question 为 server message，detail 为 URL 和 `Waiting for the server to confirm completion…`，选项 `Reopen URL` / `Cancel tool call`。收到 `notifications/elicitation/complete` 后自动关闭等待面板；`Reopen URL` 重新打开浏览器，`Cancel tool call`（或直接关闭等待面板）会中止原 MCP 工具调用并返回用户取消错误，不再只是隐藏等待 UI。2026 没有该通知，靠 `input_required` 重试推进，不显示这个等待问题。
 - 最多进行 **10** 轮 input-required 重试；超过后失败。
 - `toolCallTimeoutMs` 是 MCP 请求等待超时；等待用户回答时**暂停**计时，回答后继续剩余时间。
 - 每次 `userQuestions.ask` 的等待超时为 `max(elicitationTimeoutMs, 问题数 × elicitationQuestionTimeoutMs)`，取整到平台 timer 上限；超时会使该次 elicitation 失败。
@@ -248,7 +248,7 @@ MCP server 可以在 tool call、resource 请求或 prompt 请求期间请求用
 已在 DSH desktop 的真实 `userQuestions` 弹框中手动验收（2026-12-23）：
 
 - `mcp__demo2026__elicit_url`：显示 `MCP server “demo2026” wants to open a URL` 和 `Accept` / `Decline`；Accept 后用默认浏览器打开 URL；server 再次返回同一 URL 的 `input_required` 时，不再重复弹框。
-- `mcp__demo2025__elicit_url`：Accept 后显示 `waiting for completion` 等待面板；收到 completion notification 后自动关闭；`Reopen URL` / `Skip confirmation` 可用。
+- `mcp__demo2025__elicit_url`：Accept 后显示 `waiting for completion` 等待面板；收到 completion notification 后自动关闭；`Reopen URL` / `Cancel tool call` 可用；后者会真正取消原始 MCP 调用。
 - detail 里的 URL consent 链接点击后直接作为 `accept` 回答，并关闭原来的问题面板。
 
 自动测试在 `test/integration.test.ts` 中覆盖同样的流程；版本号为 `0.7.0`。

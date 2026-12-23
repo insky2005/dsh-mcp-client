@@ -44,6 +44,8 @@ export interface ElicitationAnswerOptions {
     serverName?: string;
     /** Wait for the legacy 2025 completion notification of a URL elicitation. */
     waitForElicitationComplete?: (elicitationId: string) => Promise<void>;
+    /** Cancel the top-level MCP request that the waiting prompt belongs to. */
+    cancelRequest?: () => void;
 }
 /**
  * Elicitation budget: `max(minimumMs, questionCount * perQuestionMs)`.

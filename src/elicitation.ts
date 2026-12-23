@@ -7,9 +7,9 @@
  * answer, and translate that answer back into an MCP ElicitResult.
  *
  * Nothing here approves an elicitation automatically: missing required
- * fields become a `decline` result, URL-mode requests are declined (v0.4 does
- * not declare the URL capability), and transport abort/timeout errors propagate
- * to fail the original request.
+ * fields become a `decline` result, transport abort/timeout errors propagate
+ * to fail the original request, and URL consent requires an explicit user
+ * action (a one-time consent link or the Continue option).
  */
 import type { ElicitRequest, ElicitResult } from '@modelcontextprotocol/client'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -21,6 +21,7 @@ import type {
 } from '@deepseek-ai/dsh-user-questions'
 import { DEFAULT_ELICITATION_QUESTION_TIMEOUT_MS, DEFAULT_ELICITATION_TIMEOUT_MS } from './config.js'
 import { openExternalUrl } from './url-open.js'
+import type { UrlConsentLink } from './url-consent.js'
 
 /** The slice of DSH's user-questions service this module needs. */
 export interface ElicitationQuestioner {
@@ -55,6 +56,8 @@ export interface ElicitationAnswerOptions {
   acceptedUrls?: Set<string>
   /** Host browser opener; overridable for tests. */
   openUrl?: (url: string) => Promise<void>
+  /** Mints a one-time DSH web link whose click is the consent answer. */
+  createUrlConsentLink?: (targetUrl: string) => UrlConsentLink
 }
 
 /**
@@ -299,10 +302,11 @@ async function askEmptySchema(
 }
 
 /**
- * URL-mode elicitation: show the server's message, the target domain and a
- * clickable link in a user question. Only after the user explicitly chooses
- * Continue do we report `accept`; the link itself is opened by the user in a
- * browser tab (the client never navigates automatically).
+ * URL-mode elicitation: show the server's message, the target domain and URL.
+ * The user can consent either by clicking a one-time DSH consent link (which
+ * records the answer and redirects to the target) or by choosing Continue
+ * (which opens the default browser). Both paths return `accept` only after an
+ * explicit user action.
  */
 async function askUrlElicitation(
   message: string,
@@ -313,6 +317,7 @@ async function askUrlElicitation(
   timeoutMs: number,
   acceptedUrls: Set<string> | undefined,
   openUrl: (url: string) => Promise<void>,
+  createUrlConsentLink: ((targetUrl: string) => UrlConsentLink) | undefined,
 ): Promise<ElicitResult> {
   let url: URL
   try {
@@ -330,21 +335,60 @@ async function askUrlElicitation(
 
   const id = 'mcp-elicitation-url'
   const acceptLabel = 'Continue'
-  const answer = await questioner.ask({
+  const consentLink = createUrlConsentLink?.(url.href)
+  const targetLine = consentLink === undefined
+    ? `**Target URL:** \`${url.href}\``
+    : `**Target URL:** [${url.href}](<${consentLink.url}>)`
+  const actionText = consentLink === undefined
+    ? 'Choosing Continue opens the URL in your default browser.'
+    : 'Clicking the link above opens the URL and counts as consent; choosing Continue opens it in your default browser instead.'
+  const detail = `${targetLine}\n\n**Target domain:** ${url.host}\n\n${actionText} `
+    + 'Only continue if you trust this domain.'
+  const questionText = consentLink === undefined
+    ? `${message}\n\nChoose Continue to open this URL in your default browser.`
+    : `${message}\n\nClick the link to open this URL, or choose Continue to open it in your default browser.`
+
+  const questionAbort = new AbortController()
+  const questionSignal = AbortSignal.any([signal, questionAbort.signal])
+  const prompt = questioner.ask({
     questions: [{
       id,
       header: 'MCP URL request',
-      question: `${message}\n\nChoose Continue to open this URL in your default browser.`,
-      detail: `**Target URL:** [${url.href}](<${url.href}>)\n\n**Target domain:** ${url.host}\n\nClicking the link opens it manually but does not answer this question. Choose Continue to consent and let the MCP request continue; it also opens the URL in your default browser. Only continue if you trust this domain.`,
+      question: questionText,
+      detail,
       options: [
         { label: acceptLabel, description: 'Open this URL in the default browser and continue.' },
         { label: 'Decline' },
       ],
     }],
     ...agent === undefined ? {} : { agent },
-    signal,
+    signal: questionSignal,
     timeoutMs,
   })
+
+  let answer: AskUserQuestionAnswer
+  try {
+    if (consentLink === undefined) {
+      answer = await prompt
+    } else {
+      const outcome = await Promise.race([
+        prompt.then(value => ({ kind: 'answer' as const, value })),
+        consentLink.clicked.then(() => ({ kind: 'clicked' as const })),
+      ])
+      if (outcome.kind === 'clicked') {
+        // The route has consumed the token and redirected the browser. Close
+        // the obsolete question panel without aborting the MCP request.
+        questionAbort.abort(new Error('URL consent was given through the link'))
+        void prompt.catch(() => undefined)
+        acceptedUrls?.add(url.href)
+        return { action: 'accept' }
+      }
+      answer = outcome.value
+    }
+  } finally {
+    consentLink?.dispose()
+  }
+
   const chosen = answer.answers.find(item => item.id === id)
   if (chosen?.selected.includes(acceptLabel) !== true) return { action: 'decline' }
 
@@ -372,6 +416,7 @@ export async function answerElicitation(
     return await askUrlElicitation(
       params.message, params.url, questioner, signal, agent,
       elicitationTimeoutFor(1, timeouts), options.acceptedUrls, options.openUrl ?? openExternalUrl,
+      options.createUrlConsentLink,
     )
   }
   if (params.mode !== undefined && params.mode !== 'form') {

@@ -1,9 +1,11 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apply, publicToolName } from '../src/index.js'
 import { Config as ConfigSchema, type Config as ConfigShape, type ServerConfig } from '../src/config.js'
 import { McpConnection } from '../src/connection.js'
 import { answerElicitation, elicitationTimeoutFor } from '../src/elicitation.js'
+import type { UrlConsentRoute, UrlConsentWebServer } from '../src/url-consent.js'
 import {
   FAKE_PROMPT_NAMES,
   FAKE_RESOURCE_TEMPLATE,
@@ -92,6 +94,47 @@ function createUserQuestionsService(
 }
 
 const TEST_AGENT = { id: 'test-agent' } as const
+
+interface FakeConsentWebServer {
+  server: UrlConsentWebServer
+  routes: UrlConsentRoute[]
+  open(href: string): { status: number; location?: string }
+}
+
+/** A small webServer stand-in for exercising real UrlConsentBroker links. */
+function createConsentWebServer(origin = 'http://127.0.0.1:4321'): FakeConsentWebServer {
+  const routes: UrlConsentRoute[] = []
+  return {
+    routes,
+    server: {
+      getOrigin: () => origin,
+      register(route) {
+        routes.push(route)
+        return () => {
+          const index = routes.indexOf(route)
+          if (index >= 0) routes.splice(index, 1)
+        }
+      },
+    },
+    open(href) {
+      const target = new URL(href)
+      const route = routes.find(item => target.pathname.startsWith(item.path))
+      if (route === undefined) throw new Error(`no URL consent route for ${href}`)
+      let status = 0
+      let location: string | undefined
+      const response = {
+        writeHead(code: number, headers?: Record<string, string>) {
+          status = code
+          location = headers?.Location ?? headers?.location
+          return this
+        },
+        end() { return this },
+      } as unknown as ServerResponse
+      route.handler({ url: `${target.pathname}${target.search}` } as IncomingMessage, response)
+      return { status, ...location === undefined ? {} : { location } }
+    },
+  }
+}
 
 function elicitFormAnswers(): AskUserQuestionAnswer {
   return {
@@ -852,12 +895,13 @@ describe('elicitation', () => {
     expect(asked).toBe(false)
   })
 
-  it('answers modern URL-mode elicitation with explicit consent and shows the target URL', async () => {
+  it('answers modern URL-mode elicitation with the Continue option and a consent link', async () => {
+    const webServer = createConsentWebServer()
     const questions = createUserQuestionsService((request) => {
       const question = request.questions[0]!
       return { answers: [{ id: question.id, selected: [question.options![0]!.label] }] }
     })
-    const h = createTestContext({ userQuestions: questions.service, agent: TEST_AGENT })
+    const h = createTestContext({ userQuestions: questions.service, agent: TEST_AGENT, webServer: webServer.server })
     await apply(h.ctx, resolveConfig({ demo: stdioConfig('modern') }))
     try {
       const value = await h.invoke('mcp__demo__elicit_url')
@@ -868,11 +912,12 @@ describe('elicitation', () => {
       expect(openUrlMock).toHaveBeenCalledWith('https://example.test/authorize')
       const question = questions.requests[0]!.questions[0]!
       expect(question.question).toContain('Please open the authorization page.')
-      expect(question.question).toContain('Choose Continue to open this URL in your default browser.')
+      expect(question.question).toContain('Click the link to open this URL, or choose Continue')
       expect(question.detail).toContain('Target domain:')
       expect(question.detail).toContain('example.test')
-      expect(question.detail).toContain('[https://example.test/authorize](<https://example.test/authorize>)')
-      expect(question.detail).toContain('does not answer this question')
+      expect(question.detail).toContain('https://example.test/authorize')
+      expect(question.detail).toContain('[https://example.test/authorize](<http://127.0.0.1:4321/dsh-mcp-client/url-consent/')
+      expect(question.detail).toContain('counts as consent')
       expect(question.options?.map(option => option.label)).toEqual(['Continue', 'Decline'])
 
       const parsed = JSON.parse(textOf(value)) as {
@@ -882,6 +927,50 @@ describe('elicitation', () => {
       expect(parsed.state).toBe('completed')
       expect(parsed.view.kind).toBe('elicit')
       expect(parsed.view.action).toBe('accept')
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('treats clicking the URL consent link as the answer and completes without Continue', async () => {
+    const webServer = createConsentWebServer()
+    let clickResult: { status: number; location?: string } | undefined
+    let questionSignal: AbortSignal | undefined
+    let questionDetail: string | undefined
+    const questions = createUserQuestionsService((request) => {
+      const question = request.questions[0]!
+      questionSignal = request.signal
+      questionDetail = question.detail
+      const link = /\]\(<([^>]+)>\)/.exec(question.detail ?? '')?.[1]
+      if (link === undefined) throw new Error('URL consent link is missing')
+      queueMicrotask(() => { clickResult = webServer.open(link) })
+      return new Promise<AskUserQuestionAnswer>((_resolve, reject) => {
+        if (request.signal === undefined) {
+          reject(new Error('question request has no signal'))
+          return
+        }
+        request.signal.addEventListener('abort', () => reject(new Error('question closed')), { once: true })
+      })
+    })
+    const h = createTestContext({ userQuestions: questions.service, agent: TEST_AGENT, webServer: webServer.server })
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('modern') }))
+    try {
+      const value = await h.invoke('mcp__demo__elicit_url')
+      expect(questions.requests).toHaveLength(1)
+      expect(clickResult).toEqual({ status: 302, location: 'https://example.test/authorize' })
+      expect(openUrlMock).not.toHaveBeenCalled()
+      expect(questionSignal?.aborted).toBe(true)
+      const parsed = JSON.parse(textOf(value)) as {
+        state: string
+        view: { kind: string; action: string }
+      }
+      expect(parsed.state).toBe('completed')
+      expect(parsed.view.kind).toBe('elicit')
+      expect(parsed.view.action).toBe('accept')
+
+      // A consent link is one-shot; reloading it cannot replay the answer.
+      const link = /\]\(<([^>]+)>\)/.exec(questionDetail ?? '')![1]!
+      expect(webServer.open(link).status).toBe(404)
     } finally {
       await h.dispose()
     }

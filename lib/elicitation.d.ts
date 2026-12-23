@@ -7,13 +7,14 @@
  * answer, and translate that answer back into an MCP ElicitResult.
  *
  * Nothing here approves an elicitation automatically: missing required
- * fields become a `decline` result, URL-mode requests are declined (v0.4 does
- * not declare the URL capability), and transport abort/timeout errors propagate
- * to fail the original request.
+ * fields become a `decline` result, transport abort/timeout errors propagate
+ * to fail the original request, and URL consent requires an explicit user
+ * action (a one-time consent link or the Continue option).
  */
 import type { ElicitRequest, ElicitResult } from '@modelcontextprotocol/client';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { AskUserQuestionAnswer, AskUserQuestionItem } from '@deepseek-ai/dsh-user-questions';
+import type { UrlConsentLink } from './url-consent.js';
 /** The slice of DSH's user-questions service this module needs. */
 export interface ElicitationQuestioner {
     ask(request: {
@@ -37,6 +38,8 @@ export interface ElicitationAnswerOptions {
     acceptedUrls?: Set<string>;
     /** Host browser opener; overridable for tests. */
     openUrl?: (url: string) => Promise<void>;
+    /** Mints a one-time DSH web link whose click is the consent answer. */
+    createUrlConsentLink?: (targetUrl: string) => UrlConsentLink;
 }
 /**
  * Elicitation budget: `max(minimumMs, questionCount * perQuestionMs)`.

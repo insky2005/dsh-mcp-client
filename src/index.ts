@@ -16,6 +16,7 @@ import { McpConnection, type McpConnectionOptions } from './connection.js'
 import { answerElicitation, type ElicitationQuestioner, type ElicitationTimeouts } from './elicitation.js'
 import { describeError } from './errors.js'
 import { openExternalUrl } from './url-open.js'
+import { UrlConsentBroker, type UrlConsentWebServer } from './url-consent.js'
 import {
   builtInConflictMessage,
   createStatusCommand,
@@ -122,6 +123,16 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
 
   const builtInNames = readBuiltInServerNames(ctx)
   const userQuestions = ctx.get('userQuestions') as ElicitationQuestioner | undefined
+  let urlConsentBroker: UrlConsentBroker | undefined
+  const webServer = ctx.get('webServer') as UrlConsentWebServer | undefined
+  if (webServer !== undefined) {
+    try {
+      urlConsentBroker = new UrlConsentBroker(webServer)
+      cleanups.push(() => urlConsentBroker?.dispose())
+    } catch (error) {
+      ctx.logger.warn(`mcp-client: could not register the URL consent route: ${describeError(error)}`)
+    }
+  }
 
   await Promise.all(serverNames.map(async (serverName): Promise<void> => {
     const record = records.get(serverName)!
@@ -144,6 +155,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         timeouts: elicitationTimeouts,
         acceptedUrls: context.acceptedUrls,
         openUrl: openExternalUrl,
+        ...urlConsentBroker === undefined ? {} : {
+          createUrlConsentLink: (targetUrl: string) => urlConsentBroker.link(targetUrl),
+        },
       })
     const connection = new McpConnection(serverName, serverConfig, elicit === undefined ? {} : { elicit })
     record.connection = connection

@@ -9,6 +9,7 @@ import type { CommandDefinition } from '@deepseek-ai/dsh-commands'
 import type { McpResourceProvider, McpResourceRequest } from '@deepseek-ai/dsh-mcp-resources'
 import type { AskUserQuestionAnswer, AskUserQuestionRequest } from '@deepseek-ai/dsh-user-questions'
 import type { ToolDefinition, ToolExecution, ToolRunContext } from '@deepseek-ai/dsh-tools'
+import type { UrlConsentWebServer } from '../src/url-consent.js'
 
 export interface FakeManagerView {
   name: string
@@ -24,6 +25,8 @@ export interface TestContextOptions {
   userQuestions?: { ask(request: AskUserQuestionRequest): Promise<AskUserQuestionAnswer> } | undefined
   /** Optional calling agent passed with test tool executions. */
   agent?: unknown
+  /** Optional fake DSH web server that can receive the URL consent route. */
+  webServer?: UrlConsentWebServer | undefined
 }
 
 export interface TestContext {
@@ -96,6 +99,7 @@ export function createTestContext(options: TestContextOptions = {}): TestContext
       if (name === 'mcpManager') return options.manager
       if (name === 'mcpResources') return resourceService
       if (name === 'userQuestions') return options.userQuestions
+      if (name === 'webServer') return options.webServer
       return undefined
     },
   } as unknown as Context

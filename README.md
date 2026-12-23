@@ -166,6 +166,16 @@ MCP server 可以在 tool call、resource 请求或 prompt 请求期间请求用
 - URL 的“默认浏览器”是 DSH host 所在机器的默认浏览器，适用于 Desktop；远程 Web 部署可能在用户浏览器而不是 host 上，v0.4 暂未区分。
 - 没有 `userQuestions` 服务时不安装 handler、不声明 elicitation capability，其它功能照常可用。
 
+### URL-mode 真实 UI 验收
+
+已在 DSH desktop 的真实 `userQuestions` 弹框中手动验收（2026-12-23）：
+
+- `mcp__demo2026__elicit_url`：显示 `MCP server “demo2026” wants to open a URL` 和 `Accept` / `Decline`；Accept 后用默认浏览器打开 URL；server 再次返回同一 URL 的 `input_required` 时，不再重复弹框。
+- `mcp__demo2025__elicit_url`：Accept 后显示 `waiting for completion` 等待面板；收到 completion notification 后自动关闭；`Reopen URL` / `Skip confirmation` 可用。
+- detail 里的 URL consent 链接点击后直接作为 `accept` 回答，并关闭原来的问题面板。
+
+自动测试在 `test/integration.test.ts` 中覆盖同样的流程；版本号保持 `0.4.0`。
+
 ### 2026-07-28 URL-mode 示例
 
 仓库里的假 server 在 `modern` 模式下就是一份 2026 URL elicitation 示例，对应 `test/fake-server.ts` 的 `elicit_url` 工具。配置一个 modern 的 demo server 后调用它：

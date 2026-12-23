@@ -36,6 +36,8 @@ export interface McpConnectionOptions {
 export interface ElicitationContext {
     /** URL strings the user approved in this top-level request (2026 retries reuse consent). */
     acceptedUrls: Set<string>;
+    /** Resolves after the legacy 2025 completion notification for this URL elicitation. */
+    waitForElicitationComplete(elicitationId: string): Promise<void>;
 }
 /** Build the SDK transport for one resolved server config. */
 export declare function createTransport(config: ServerConfig): Transport;
@@ -62,6 +64,8 @@ export declare class McpConnection {
     private readonly activeRequests;
     /** Cleared when no top-level request remains active. */
     private readonly acceptedUrlElicitations;
+    private readonly completedElicitationIds;
+    private readonly elicitationCompletionWaiters;
     constructor(name: string, config: ServerConfig, options?: McpConnectionOptions);
     /** Latest connection state, read by `/mcp-status`. */
     get status(): ServerState;
@@ -77,6 +81,8 @@ export declare class McpConnection {
      * for every MCP request made over this connection.
      */
     private runRequest;
+    /** Wait for the 2025 completion notification, including one already received. */
+    private waitForElicitationComplete;
     /**
      * Prepare for an elicitation request: pause every in-flight deadline while
      * the user answers, and resolve the single calling agent (legacy requests

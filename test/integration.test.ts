@@ -895,7 +895,7 @@ describe('elicitation', () => {
     expect(asked).toBe(false)
   })
 
-  it('answers modern URL-mode elicitation with the Continue option and a consent link', async () => {
+  it('answers modern URL-mode elicitation with the Accept option and a consent link', async () => {
     const webServer = createConsentWebServer()
     const questions = createUserQuestionsService((request) => {
       const question = request.questions[0]!
@@ -911,14 +911,10 @@ describe('elicitation', () => {
       expect(openUrlMock).toHaveBeenCalledTimes(1)
       expect(openUrlMock).toHaveBeenCalledWith('https://example.test/authorize')
       const question = questions.requests[0]!.questions[0]!
-      expect(question.question).toContain('Please open the authorization page.')
-      expect(question.question).toContain('Click the link to open this URL, or choose Continue')
-      expect(question.detail).toContain('Target domain:')
-      expect(question.detail).toContain('example.test')
-      expect(question.detail).toContain('https://example.test/authorize')
+      expect(question.header).toBe('MCP server “demo” wants to open a URL')
+      expect(question.question).toBe('Please open the authorization page.')
       expect(question.detail).toContain('[https://example.test/authorize](<http://127.0.0.1:4321/dsh-mcp-client/url-consent/')
-      expect(question.detail).toContain('counts as consent')
-      expect(question.options?.map(option => option.label)).toEqual(['Continue', 'Decline'])
+      expect(question.options?.map(option => option.label)).toEqual(['Accept', 'Decline'])
 
       const parsed = JSON.parse(textOf(value)) as {
         state: string
@@ -932,7 +928,7 @@ describe('elicitation', () => {
     }
   }, 30_000)
 
-  it('treats clicking the URL consent link as the answer and completes without Continue', async () => {
+  it('treats clicking the URL consent link as the answer and completes without Accept', async () => {
     const webServer = createConsentWebServer()
     let clickResult: { status: number; location?: string } | undefined
     let questionSignal: AbortSignal | undefined
@@ -1017,9 +1013,16 @@ describe('elicitation', () => {
     }
   }, 30_000)
 
-  it('answers legacy URL-mode elicitation through the same consent flow', async () => {
+  it('answers legacy URL-mode elicitation and shows the waiting-for-completion prompt', async () => {
     const questions = createUserQuestionsService((request) => {
       const question = request.questions[0]!
+      if (question.id === 'mcp-elicitation-url-waiting') {
+        // Hold the waiting prompt open until the completion notification
+        // closes it, as the real DSH question panel would.
+        return new Promise<AskUserQuestionAnswer>((_resolve, reject) => {
+          request.signal?.addEventListener('abort', () => reject(new Error('waiting prompt closed')), { once: true })
+        })
+      }
       return { answers: [{ id: question.id, selected: [question.options![0]!.label] }] }
     })
     const h = createTestContext({ userQuestions: questions.service, agent: TEST_AGENT })
@@ -1028,9 +1031,65 @@ describe('elicitation', () => {
       const value = await h.invoke('mcp__demo__elicit_url')
       const result = JSON.parse(textOf(value)) as { action: string }
       expect(result.action).toBe('accept')
-      expect(questions.requests).toHaveLength(1)
+      expect(questions.requests).toHaveLength(2)
       expect(openUrlMock).toHaveBeenCalledTimes(1)
       expect(openUrlMock).toHaveBeenCalledWith('https://example.test/authorize')
+      const waiting = questions.requests[1]!.questions[0]!
+      expect(waiting.header).toBe('MCP server “demo” — waiting for completion')
+      expect(waiting.question).toBe('Please open the authorization page.')
+      expect(waiting.detail).toContain('Waiting for the server to confirm completion…')
+      expect(waiting.options?.map(option => option.label)).toEqual(['Reopen URL', 'Skip confirmation'])
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('reopens the URL from the legacy waiting prompt', async () => {
+    let waitingAsks = 0
+    const questions = createUserQuestionsService((request) => {
+      const question = request.questions[0]!
+      if (question.id === 'mcp-elicitation-url-waiting') {
+        waitingAsks += 1
+        if (waitingAsks === 1) {
+          return { answers: [{ id: question.id, selected: ['Reopen URL'] }] }
+        }
+        return new Promise<AskUserQuestionAnswer>((_resolve, reject) => {
+          request.signal?.addEventListener('abort', () => reject(new Error('waiting prompt closed')), { once: true })
+        })
+      }
+      return { answers: [{ id: question.id, selected: [question.options![0]!.label] }] }
+    })
+    const h = createTestContext({ userQuestions: questions.service, agent: TEST_AGENT })
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy') }))
+    try {
+      const value = await h.invoke('mcp__demo__elicit_url')
+      expect((JSON.parse(textOf(value)) as { action: string }).action).toBe('accept')
+      expect(waitingAsks).toBe(2)
+      expect(questions.requests).toHaveLength(3)
+      expect(openUrlMock).toHaveBeenCalledTimes(2)
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('stops waiting when Skip confirmation is chosen', async () => {
+    let waitingAsks = 0
+    const questions = createUserQuestionsService((request) => {
+      const question = request.questions[0]!
+      if (question.id === 'mcp-elicitation-url-waiting') {
+        waitingAsks += 1
+        return { answers: [{ id: question.id, selected: ['Skip confirmation'] }] }
+      }
+      return { answers: [{ id: question.id, selected: [question.options![0]!.label] }] }
+    })
+    const h = createTestContext({ userQuestions: questions.service, agent: TEST_AGENT })
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy') }))
+    try {
+      const value = await h.invoke('mcp__demo__elicit_url')
+      expect((JSON.parse(textOf(value)) as { action: string }).action).toBe('accept')
+      expect(waitingAsks).toBe(1)
+      expect(questions.requests).toHaveLength(2)
+      expect(openUrlMock).toHaveBeenCalledTimes(1)
     } finally {
       await h.dispose()
     }

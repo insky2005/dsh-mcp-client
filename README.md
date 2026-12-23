@@ -142,9 +142,9 @@ MCP server 可以在 tool call、resource 请求或 prompt 请求期间请求用
 - 在 client capabilities 中声明 `elicitation: { form: {}, url: {} }`。
 - 处理 2026-07-28 的 `resultType: 'input_required'` 响应中的 `elicitation/create` form 或 URL 请求；SDK 的 `inputRequired` 驱动会收集 `inputResponses` 并重试原请求。
 - 处理 legacy 2025 server 发来的 `elicitation/create` 请求。
-- **URL mode**：通过 `userQuestions` 显示 server 的 message、目标域名、完整 URL 和一个可点击的 consent 链接。该链接是 DSH `webServer` 上的一次性 token 路由（`/dsh-mcp-client/url-consent/<token>`）：**点击链接本身就会以 `accept` 回答 elicitation**（并关闭问题面板），路由校验 token 后 302 到 server 提供的 URL——不需要再点 Continue。另一个等价路径是选择 Continue，host 会直接用系统默认浏览器打开 URL（macOS `open` / Linux `xdg-open` / Windows `rundll32`）并返回 accept。两种方式都要求显式用户动作。链接 token 只消费一次，目标 URL 存在服务端，不从 query 读取；只接受合法 `https:` 绝对 URL，非法协议会在询问用户前报错。没有 `webServer` 时退化为不可点击的完整 URL 文本 + Continue 自动打开。
+- **URL mode**：通过 `userQuestions` 显示 Claude 风格的问题：header 为 `MCP server “<server>” wants to open a URL`，question 为 server 的 message，detail 为完整 URL，选项为 `Accept` / `Decline`。选择 `Accept` 后 host 用系统默认浏览器打开 URL（macOS `open` / Linux `xdg-open` / Windows `rundll32`）并返回 `accept`。detail 里的 URL 也可点击：它是 DSH `webServer` 上的一次性 token 路由（`/dsh-mcp-client/url-consent/<token>`），点击本身即算 `accept`（并关闭问题面板），随后 302 到 server 提供的 URL。两种方式都要求显式用户动作；token 只消费一次，目标 URL 存在服务端，不从 query 读取；只接受合法 `https:` 绝对 URL，非法协议会在询问用户前报错。没有 `webServer` 时 detail 退化为不可点击的 URL 文本，仍可用 Accept 自动打开。
 - 2026 的 URL 流程里，server 可能在 out-of-band 完成前再次返回同一个 URL 的 `input_required`；同一顶层请求内已同意过的 URL 会复用 consent，**不再弹问题、也不重复打开浏览器**，直接自动返回 `accept`。返回 accept 后，工具 deadline 至少延长 `elicitationTimeoutMs`，给浏览器里的外部操作留时间。
-- legacy 2025 的 `notifications/elicitation/complete` 会被监听并确认；最终结果仍由 server 的原始请求响应决定。2026 没有这个通知，靠 `input_required` 重试推进。
+- legacy 2025 URL（带 `elicitationId`）：用户 Accept 后会再显示一个 Claude 风格的等待问题：header 为 `MCP server “<server>” — waiting for completion`，question 为 server message，detail 为 URL 和 `Waiting for the server to confirm completion…`，选项 `Reopen URL` / `Skip confirmation`。收到 `notifications/elicitation/complete` 后自动关闭等待面板；`Reopen URL` 重新打开浏览器，`Skip confirmation` 停止等待。2026 没有该通知，靠 `input_required` 重试推进，不显示这个等待问题。
 - 最多进行 **10** 轮 input-required 重试；超过后失败。
 - `toolCallTimeoutMs` 是 MCP 请求等待超时；等待用户回答时**暂停**计时，回答后继续剩余时间。
 - 每次 `userQuestions.ask` 的等待超时为 `max(elicitationTimeoutMs, 问题数 × elicitationQuestionTimeoutMs)`，取整到平台 timer 上限；超时会使该次 elicitation 失败。

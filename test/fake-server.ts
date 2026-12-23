@@ -399,6 +399,10 @@ export function createFakeServer(options: FakeServerOptions = {}): McpServer {
       url: 'https://example.test/authorize',
       elicitationId: 'test-elicitation',
     })
+    if (result.action === 'accept') {
+      await sleep(250, ctx.mcpReq.signal)
+      await server.server.createElicitationCompletionNotifier('test-elicitation')()
+    }
     return { content: [{ type: 'text' as const, text: JSON.stringify(result) }] }
   })
 

@@ -64,6 +64,8 @@ export interface McpConnectionOptions {
 export interface ElicitationContext {
   /** URL strings the user approved in this top-level request (2026 retries reuse consent). */
   acceptedUrls: Set<string>
+  /** Resolves after the legacy 2025 completion notification for this URL elicitation. */
+  waitForElicitationComplete(elicitationId: string): Promise<void>
 }
 
 /** One in-flight request: its caller identity and its pausable wall-clock deadline. */
@@ -118,6 +120,8 @@ export class McpConnection {
   private readonly activeRequests = new Set<ActiveRequest>()
   /** Cleared when no top-level request remains active. */
   private readonly acceptedUrlElicitations = new Set<string>()
+  private readonly completedElicitationIds = new Set<string>()
+  private readonly elicitationCompletionWaiters = new Map<string, Set<() => void>>()
 
   constructor(name: string, config: ServerConfig, options: McpConnectionOptions = {}) {
     this.name = name
@@ -161,9 +165,15 @@ export class McpConnection {
         }
       })
       // 2025-11-25 only: the server reports that the out-of-band URL flow is
-      // complete. The original tool request resolves separately; acknowledging
-      // this notification avoids an unhandled-notification diagnostic.
-      this.client.setNotificationHandler('notifications/elicitation/complete', () => undefined)
+      // complete. Wake the waiting question's race so its panel can close.
+      this.client.setNotificationHandler('notifications/elicitation/complete', (notification) => {
+        const id = notification.params.elicitationId
+        this.completedElicitationIds.add(id)
+        const waiters = this.elicitationCompletionWaiters.get(id)
+        if (waiters === undefined) return
+        this.elicitationCompletionWaiters.delete(id)
+        for (const resolve of waiters) resolve()
+      })
     }
 
     this.client.onclose = () => {
@@ -314,8 +324,29 @@ export class McpConnection {
     } finally {
       clearTimer()
       this.activeRequests.delete(active)
-      if (this.activeRequests.size === 0) this.acceptedUrlElicitations.clear()
+      // A URL-mode waiting panel uses the request lifetime as its stop
+      // signal. Aborting it here closes that panel when the request settles,
+      // even if the server never sent a completion notification.
+      requestAbort.abort(new Error(`mcp-client(${this.name}): ${description} finished`))
+      if (this.activeRequests.size === 0) {
+        this.acceptedUrlElicitations.clear()
+        this.completedElicitationIds.clear()
+        this.elicitationCompletionWaiters.clear()
+      }
     }
+  }
+
+  /** Wait for the 2025 completion notification, including one already received. */
+  private waitForElicitationComplete(elicitationId: string): Promise<void> {
+    if (this.completedElicitationIds.has(elicitationId)) return Promise.resolve()
+    return new Promise((resolve) => {
+      let waiters = this.elicitationCompletionWaiters.get(elicitationId)
+      if (waiters === undefined) {
+        waiters = new Set()
+        this.elicitationCompletionWaiters.set(elicitationId, waiters)
+      }
+      waiters.add(resolve)
+    })
   }
 
   /**
@@ -344,7 +375,10 @@ export class McpConnection {
     let resumed = false
     return {
       agent: agents.values().next().value,
-      context: { acceptedUrls: this.acceptedUrlElicitations },
+      context: {
+        acceptedUrls: this.acceptedUrlElicitations,
+        waitForElicitationComplete: (elicitationId: string) => this.waitForElicitationComplete(elicitationId),
+      },
       extendTimeout: (ms: number) => {
         for (const request of this.activeRequests) request.extendTimeout(ms)
       },

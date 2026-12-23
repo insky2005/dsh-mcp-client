@@ -154,7 +154,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       : (request, signal, agent, context) => answerElicitation(request, signal, userQuestions, agent, {
         timeouts: elicitationTimeouts,
         acceptedUrls: context.acceptedUrls,
+        waitForElicitationComplete: context.waitForElicitationComplete,
         openUrl: openExternalUrl,
+        serverName,
         ...urlConsentBroker === undefined ? {} : {
           createUrlConsentLink: (targetUrl: string) => urlConsentBroker.link(targetUrl),
         },

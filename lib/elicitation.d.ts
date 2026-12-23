@@ -40,6 +40,10 @@ export interface ElicitationAnswerOptions {
     openUrl?: (url: string) => Promise<void>;
     /** Mints a one-time DSH web link whose click is the consent answer. */
     createUrlConsentLink?: (targetUrl: string) => UrlConsentLink;
+    /** MCP server name used in the URL-mode question header. */
+    serverName?: string;
+    /** Wait for the legacy 2025 completion notification of a URL elicitation. */
+    waitForElicitationComplete?: (elicitationId: string) => Promise<void>;
 }
 /**
  * Elicitation budget: `max(minimumMs, questionCount * perQuestionMs)`.

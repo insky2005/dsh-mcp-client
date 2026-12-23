@@ -58,6 +58,10 @@ export interface ElicitationAnswerOptions {
   openUrl?: (url: string) => Promise<void>
   /** Mints a one-time DSH web link whose click is the consent answer. */
   createUrlConsentLink?: (targetUrl: string) => UrlConsentLink
+  /** MCP server name used in the URL-mode question header. */
+  serverName?: string
+  /** Wait for the legacy 2025 completion notification of a URL elicitation. */
+  waitForElicitationComplete?: (elicitationId: string) => Promise<void>
 }
 
 /**
@@ -302,9 +306,74 @@ async function askEmptySchema(
 }
 
 /**
+ * After a legacy 2025 URL consent, show Claude-style waiting UI while the
+ * server completes its out-of-band flow. The original elicitation response
+ * (accept) has already been sent; this panel is a background helper whose
+ * completion notification closes it. If the notification never arrives the
+ * user can still Reopen URL or Skip confirmation.
+ */
+function startLegacyUrlWaiting(
+  elicitationId: string,
+  message: string,
+  url: URL,
+  questioner: ElicitationQuestioner,
+  signal: AbortSignal,
+  agent: Agent | undefined,
+  timeoutMs: number,
+  serverName: string | undefined,
+  openUrl: (url: string) => Promise<void>,
+  waitForElicitationComplete: (id: string) => Promise<void>,
+): void {
+  const completed = waitForElicitationComplete(elicitationId)
+  const question: AskUserQuestionItem = {
+    id: 'mcp-elicitation-url-waiting',
+    header: serverName === undefined
+      ? 'MCP server — waiting for completion'
+      : `MCP server “${serverName}” — waiting for completion`,
+    question: message,
+    detail: `[${url.href}](<${url.href}>)\n\nWaiting for the server to confirm completion…`,
+    options: [{ label: 'Reopen URL' }, { label: 'Skip confirmation' }],
+  }
+
+  void (async () => {
+    try {
+      while (true) {
+        const questionAbort = new AbortController()
+        const prompt = questioner.ask({
+          questions: [question],
+          ...agent === undefined ? {} : { agent },
+          signal: AbortSignal.any([signal, questionAbort.signal]),
+          timeoutMs,
+        })
+        let outcome: { kind: 'answer'; value: AskUserQuestionAnswer } | { kind: 'complete' }
+        try {
+          outcome = await Promise.race([
+            prompt.then(value => ({ kind: 'answer' as const, value })),
+            completed.then(() => ({ kind: 'complete' as const })),
+          ])
+        } catch {
+          return
+        }
+        if (outcome.kind === 'complete') {
+          questionAbort.abort(new Error('URL elicitation completed'))
+          void prompt.catch(() => undefined)
+          return
+        }
+        const chosen = outcome.value.answers.find(item => item.id === question.id)
+        if (chosen?.selected.includes('Reopen URL') !== true) return
+        await openUrl(url.href)
+      }
+    } catch {
+      // Best-effort waiting UI: timeout, abort or a questioner failure never
+      // changes the already-sent accept; the server's response owns the rest.
+    }
+  })()
+}
+
+/**
  * URL-mode elicitation: show the server's message, the target domain and URL.
  * The user can consent either by clicking a one-time DSH consent link (which
- * records the answer and redirects to the target) or by choosing Continue
+ * records the answer and redirects to the target) or by choosing Accept
  * (which opens the default browser). Both paths return `accept` only after an
  * explicit user action.
  */
@@ -318,6 +387,9 @@ async function askUrlElicitation(
   acceptedUrls: Set<string> | undefined,
   openUrl: (url: string) => Promise<void>,
   createUrlConsentLink: ((targetUrl: string) => UrlConsentLink) | undefined,
+  serverName: string | undefined,
+  elicitationId: string | undefined,
+  waitForElicitationComplete: ((elicitationId: string) => Promise<void>) | undefined,
 ): Promise<ElicitResult> {
   let url: URL
   try {
@@ -334,30 +406,35 @@ async function askUrlElicitation(
   if (acceptedUrls?.has(url.href) === true) return { action: 'accept' }
 
   const id = 'mcp-elicitation-url'
-  const acceptLabel = 'Continue'
+  const acceptLabel = 'Accept'
   const consentLink = createUrlConsentLink?.(url.href)
-  const targetLine = consentLink === undefined
-    ? `**Target URL:** \`${url.href}\``
-    : `**Target URL:** [${url.href}](<${consentLink.url}>)`
-  const actionText = consentLink === undefined
-    ? 'Choosing Continue opens the URL in your default browser.'
-    : 'Clicking the link above opens the URL and counts as consent; choosing Continue opens it in your default browser instead.'
-  const detail = `${targetLine}\n\n**Target domain:** ${url.host}\n\n${actionText} `
-    + 'Only continue if you trust this domain.'
-  const questionText = consentLink === undefined
-    ? `${message}\n\nChoose Continue to open this URL in your default browser.`
-    : `${message}\n\nClick the link to open this URL, or choose Continue to open it in your default browser.`
+  const urlLine = consentLink === undefined
+    ? `\`${url.href}\``
+    : `[${url.href}](<${consentLink.url}>)`
+  const header = serverName === undefined
+    ? 'MCP server wants to open a URL'
+    : `MCP server “${serverName}” wants to open a URL`
+  const accepted = (): ElicitResult => {
+    acceptedUrls?.add(url.href)
+    if (elicitationId !== undefined && waitForElicitationComplete !== undefined) {
+      startLegacyUrlWaiting(
+        elicitationId, message, url, questioner, signal, agent, timeoutMs, serverName,
+        openUrl, waitForElicitationComplete,
+      )
+    }
+    return { action: 'accept' }
+  }
 
   const questionAbort = new AbortController()
   const questionSignal = AbortSignal.any([signal, questionAbort.signal])
   const prompt = questioner.ask({
     questions: [{
       id,
-      header: 'MCP URL request',
-      question: questionText,
-      detail,
+      header,
+      question: message,
+      detail: urlLine,
       options: [
-        { label: acceptLabel, description: 'Open this URL in the default browser and continue.' },
+        { label: acceptLabel, description: 'Open this URL in your default browser.' },
         { label: 'Decline' },
       ],
     }],
@@ -380,8 +457,7 @@ async function askUrlElicitation(
         // the obsolete question panel without aborting the MCP request.
         questionAbort.abort(new Error('URL consent was given through the link'))
         void prompt.catch(() => undefined)
-        acceptedUrls?.add(url.href)
-        return { action: 'accept' }
+        return accepted()
       }
       answer = outcome.value
     }
@@ -393,8 +469,7 @@ async function askUrlElicitation(
   if (chosen?.selected.includes(acceptLabel) !== true) return { action: 'decline' }
 
   await openUrl(url.href)
-  acceptedUrls?.add(url.href)
-  return { action: 'accept' }
+  return accepted()
 }
 
 /**
@@ -413,10 +488,11 @@ export async function answerElicitation(
   const timeouts = options.timeouts ?? DEFAULT_ELICITATION_TIMEOUTS
   const params = request.params
   if (params.mode === 'url') {
+    const elicitationId = 'elicitationId' in params ? params.elicitationId : undefined
     return await askUrlElicitation(
       params.message, params.url, questioner, signal, agent,
       elicitationTimeoutFor(1, timeouts), options.acceptedUrls, options.openUrl ?? openExternalUrl,
-      options.createUrlConsentLink,
+      options.createUrlConsentLink, options.serverName, elicitationId, options.waitForElicitationComplete,
     )
   }
   if (params.mode !== undefined && params.mode !== 'form') {

@@ -15,7 +15,7 @@ import { Config } from './config.js';
 export { Config };
 export { publicToolName } from './naming.js';
 export { McpConnection } from './connection.js';
-export type { Config as McpClientConfig, ServerConfig, StdioServerConfig, StreamableHttpServerConfig } from './config.js';
+export type { Config as McpClientConfig, McpOAuthConfig, ReconnectConfig, ServerConfig, StdioServerConfig, StreamableHttpServerConfig } from './config.js';
 export type { ServerState, ServerStatusEntry } from './status.js';
 export type { ToolBridgeOptions } from './tools.js';
 export { renderPromptMessages } from './prompts.js';

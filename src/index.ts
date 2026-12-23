@@ -31,11 +31,13 @@ import { createTasksCommand, createTaskListCommand } from './tasks-command.js'
 import { openTaskRecordStore, type DomainTaskRecordStore } from './task-store.js'
 import { buildToolDefinitions, registerToolDefinitions } from './tools.js'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+import type { CredentialResolver } from './templates.js'
+import { McpOAuth, OAuthCallbackBroker, type OAuthCredentialStore } from './oauth.js'
 
 export { Config }
 export { publicToolName } from './naming.js'
 export { McpConnection } from './connection.js'
-export type { Config as McpClientConfig, ServerConfig, StdioServerConfig, StreamableHttpServerConfig } from './config.js'
+export type { Config as McpClientConfig, McpOAuthConfig, ReconnectConfig, ServerConfig, StdioServerConfig, StreamableHttpServerConfig } from './config.js'
 export type { ServerState, ServerStatusEntry } from './status.js'
 export type { ToolBridgeOptions } from './tools.js'
 export { renderPromptMessages } from './prompts.js'
@@ -146,6 +148,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     },
   })))
 
+  const credentials = ctx.get('credentials') as (CredentialResolver & OAuthCredentialStore) | undefined
   const builtInNames = readBuiltInServerNames(ctx)
   const userQuestions = ctx.get('userQuestions') as ElicitationQuestioner | undefined
   let urlConsentBroker: UrlConsentBroker | undefined
@@ -156,6 +159,22 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       cleanups.push(() => urlConsentBroker?.dispose())
     } catch (error) {
       ctx.logger.warn(`mcp-client: could not register the URL consent route: ${describeError(error)}`)
+    }
+  }
+  let oauthCallbackBroker: OAuthCallbackBroker | undefined
+  const needsOAuthCallback = Object.values(config.servers).some(server =>
+    server.transport === 'streamable-http' && server.oauth !== undefined)
+  if (webServer !== undefined && needsOAuthCallback) {
+    try {
+      const onRequest = (ctx as unknown as {
+        on?: (event: string, listener: (...args: any[]) => unknown) => () => void
+      }).on
+      oauthCallbackBroker = typeof onRequest === 'function'
+        ? new OAuthCallbackBroker(webServer, handler => onRequest.call(ctx, 'webserver/request', handler))
+        : new OAuthCallbackBroker(webServer)
+      cleanups.push(() => oauthCallbackBroker?.dispose())
+    } catch (error) {
+      ctx.logger.warn(`mcp-client: could not register the OAuth callback route: ${describeError(error)}`)
     }
   }
 
@@ -202,7 +221,19 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         return
       }
       const previous = toolRegistration
-      if (previous === undefined) return
+      if (previous === undefined) {
+        try {
+          const dispose = registerToolDefinitions(ctx, nextDefinitions)
+          toolRegistration = { definitions: nextDefinitions, dispose }
+          cleanups.push(() => toolRegistration?.dispose())
+          connection.setToolCount(nextTools.length)
+          record.state = connection.status
+        } catch (error) {
+          record.state = { state: 'conflict', message: toolConflictMessage(serverName, describeError(error)) }
+          ctx.logger.warn(`mcp-client(${serverName}): could not register reconnected tools: ${describeError(error)}`)
+        }
+        return
+      }
       previous.dispose()
       try {
         const dispose = registerToolDefinitions(ctx, nextDefinitions)
@@ -250,10 +281,32 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       },
     }
 
+    let oauth: McpOAuth | undefined
+    if (serverConfig.transport === 'streamable-http' && serverConfig.oauth !== undefined) {
+      if (credentials === undefined || oauthCallbackBroker === undefined) {
+        const message = credentials === undefined
+          ? `server "${serverName}": OAuth requires DSH's ctx.credentials service`
+          : `server "${serverName}": OAuth callback needs the DSH webServer service`
+        record.state = { state: 'failed', error: message }
+        ctx.logger.warn(`mcp-client: ${message}`)
+        return
+      }
+      try {
+        oauth = new McpOAuth(serverName, serverConfig.url, serverConfig.oauth, credentials, oauthCallbackBroker)
+      } catch (error) {
+        record.state = { state: 'failed', error: describeError(error) }
+        ctx.logger.warn(`mcp-client(${serverName}): ${describeError(error)}`)
+        return
+      }
+    }
+
     const connection = new McpConnection(serverName, serverConfig, {
       ...elicit === undefined ? {} : { elicit },
       listChanged,
       ...taskStore === undefined ? {} : { taskStore },
+      ...credentials === undefined ? {} : { credentials },
+      ...oauth === undefined ? {} : { oauth },
+      onReconnected: nextTools => replaceToolsFromList(nextTools),
       onWarning: message => ctx.logger.warn(message),
     })
     record.connection = connection
@@ -327,19 +380,4 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     }
   }))
 
-  if (taskStore !== undefined) {
-    const recoveryAbort = new AbortController()
-    const taskStoreForRecovery = taskStore
-    cleanups.push(() => recoveryAbort.abort())
-    for (const record of taskStoreForRecovery.list()) {
-      if (record.status === 'completed' || record.status === 'failed' || record.status === 'cancelled') continue
-      const connection = records.get(record.serverName)?.connection
-      if (connection === undefined || connection.status.state !== 'connected') continue
-      void connection.resumeTaskRecord(record, recoveryAbort.signal).catch(error => {
-        if (!disposed) {
-          ctx.logger.warn(`mcp-client(${record.serverName}): could not resume task ${record.taskId}: ${describeError(error)}`)
-        }
-      })
-    }
-  }
 }

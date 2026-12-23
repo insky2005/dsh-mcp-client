@@ -6,6 +6,33 @@
  * unknown keys, server-name collisions modulo case/`-`/`_`, and URL validity.
  */
 import z from '@deepseek-ai/schemastery';
+/** Largest delay Node's timers accept without overflowing to 1 ms. */
+export declare const MAX_TIMER_DELAY_MS = 2147483647;
+/** Defaults for one server's automatic reconnect policy. */
+export declare const DEFAULT_RECONNECT_CONFIG: Readonly<{
+    enabled: true;
+    initialDelayMs: 500;
+    maxDelayMs: 30000;
+    maxAttempts: 10;
+}>;
+/** Bounded exponential-backoff policy for a lost MCP connection. */
+export interface ReconnectConfig {
+    enabled: boolean;
+    initialDelayMs: number;
+    maxDelayMs: number;
+    maxAttempts: number;
+}
+/** OAuth client settings for a Streamable HTTP server. */
+export interface McpOAuthConfig {
+    /** Pre-registered public client id; omitted means dynamic client registration. */
+    clientId?: string;
+    /** Requested scope; omitted lets the authorization server challenge choose. */
+    scope?: string;
+    /** Deadline for one authorization-server/token request. */
+    requestTimeoutMs: number;
+    /** Deadline for the browser callback and token exchange as a whole. */
+    authorizationTimeoutMs: number;
+}
 /** Valid `serverName`, matching the built-in MCP client's limit. */
 export declare const SERVER_NAME_PATTERN: RegExp;
 /** Default timeout for one MCP request. */
@@ -21,6 +48,7 @@ export interface StdioServerConfig {
     args: string[];
     env: Record<string, string>;
     cwd?: string;
+    reconnect: ReconnectConfig;
     toolCallTimeoutMs: number;
     elicitationTimeoutMs: number;
     elicitationQuestionTimeoutMs: number;
@@ -30,6 +58,8 @@ export interface StreamableHttpServerConfig {
     transport: 'streamable-http';
     url: string;
     headers: Record<string, string>;
+    oauth?: McpOAuthConfig;
+    reconnect: ReconnectConfig;
     toolCallTimeoutMs: number;
     elicitationTimeoutMs: number;
     elicitationQuestionTimeoutMs: number;

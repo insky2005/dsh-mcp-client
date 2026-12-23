@@ -9,6 +9,8 @@ import type { CommandDefinition } from '@deepseek-ai/dsh-commands'
 export type ServerState =
   | { state: 'connecting' }
   | { state: 'connected'; tools: number }
+  | { state: 'reconnecting'; attempt: number; maxAttempts: number; nextRetryAt?: number; lastError: string }
+  | { state: 'authorizing'; authorizationUrl?: string; lastError?: string }
   | { state: 'failed'; error: string }
   | { state: 'conflict'; message: string }
 
@@ -40,6 +42,10 @@ export function formatStatus({ name, status }: ServerStatusEntry): string {
       return `${name}: connecting`
     case 'connected':
       return `${name}: connected, ${status.tools} ${status.tools === 1 ? 'tool' : 'tools'}`
+    case 'reconnecting':
+      return `${name}: reconnecting (attempt ${status.attempt}/${status.maxAttempts})${status.nextRetryAt === undefined ? '' : `, next retry at ${new Date(status.nextRetryAt).toISOString()}`}${status.lastError === '' ? '' : ` — ${status.lastError}`}`
+    case 'authorizing':
+      return `${name}: authorizing${status.authorizationUrl === undefined ? '' : ` — open ${status.authorizationUrl}`}${status.lastError === undefined ? '' : ` — ${status.lastError}`}`
     case 'failed':
       return `${name}: failed: ${status.error}`
     case 'conflict':

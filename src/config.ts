@@ -6,6 +6,38 @@
  * unknown keys, server-name collisions modulo case/`-`/`_`, and URL validity.
  */
 import z from '@deepseek-ai/schemastery'
+import { assertTemplateSyntax, credentialRefsIn, templatedFields } from './templates.js'
+
+/** Largest delay Node's timers accept without overflowing to 1 ms. */
+export const MAX_TIMER_DELAY_MS = 2_147_483_647
+
+/** Defaults for one server's automatic reconnect policy. */
+export const DEFAULT_RECONNECT_CONFIG = Object.freeze({
+  enabled: true,
+  initialDelayMs: 500,
+  maxDelayMs: 30_000,
+  maxAttempts: 10,
+})
+
+/** Bounded exponential-backoff policy for a lost MCP connection. */
+export interface ReconnectConfig {
+  enabled: boolean
+  initialDelayMs: number
+  maxDelayMs: number
+  maxAttempts: number
+}
+
+/** OAuth client settings for a Streamable HTTP server. */
+export interface McpOAuthConfig {
+  /** Pre-registered public client id; omitted means dynamic client registration. */
+  clientId?: string
+  /** Requested scope; omitted lets the authorization server challenge choose. */
+  scope?: string
+  /** Deadline for one authorization-server/token request. */
+  requestTimeoutMs: number
+  /** Deadline for the browser callback and token exchange as a whole. */
+  authorizationTimeoutMs: number
+}
 
 /** Valid `serverName`, matching the built-in MCP client's limit. */
 export const SERVER_NAME_PATTERN = /^[A-Za-z0-9_-]{1,32}$/
@@ -26,6 +58,7 @@ export interface StdioServerConfig {
   args: string[]
   env: Record<string, string>
   cwd?: string
+  reconnect: ReconnectConfig
   toolCallTimeoutMs: number
   elicitationTimeoutMs: number
   elicitationQuestionTimeoutMs: number
@@ -36,6 +69,8 @@ export interface StreamableHttpServerConfig {
   transport: 'streamable-http'
   url: string
   headers: Record<string, string>
+  oauth?: McpOAuthConfig
+  reconnect: ReconnectConfig
   toolCallTimeoutMs: number
   elicitationTimeoutMs: number
   elicitationQuestionTimeoutMs: number
@@ -49,12 +84,27 @@ export interface Config {
   servers: Record<string, ServerConfig>
 }
 
+const ReconnectSchema = z.object({
+  enabled: z.boolean().default(DEFAULT_RECONNECT_CONFIG.enabled),
+  initialDelayMs: z.number().default(DEFAULT_RECONNECT_CONFIG.initialDelayMs),
+  maxDelayMs: z.number().default(DEFAULT_RECONNECT_CONFIG.maxDelayMs),
+  maxAttempts: z.number().default(DEFAULT_RECONNECT_CONFIG.maxAttempts),
+})
+
+const OAuthSchema = z.object({
+  clientId: z.string(),
+  scope: z.string(),
+  requestTimeoutMs: z.number().default(10_000),
+  authorizationTimeoutMs: z.number().default(600_000),
+})
+
 const StdioSchema = z.object({
   transport: z.const('stdio'),
   command: z.string().required(),
   args: z.array(String).default([]),
   env: z.dict(String).default({}),
   cwd: z.string(),
+  reconnect: ReconnectSchema.default({ ...DEFAULT_RECONNECT_CONFIG }),
   toolCallTimeoutMs: z.number().default(DEFAULT_TOOL_CALL_TIMEOUT_MS),
   elicitationTimeoutMs: z.number().default(DEFAULT_ELICITATION_TIMEOUT_MS),
   elicitationQuestionTimeoutMs: z.number().default(DEFAULT_ELICITATION_QUESTION_TIMEOUT_MS),
@@ -64,6 +114,8 @@ const StreamableHttpSchema = z.object({
   transport: z.const('streamable-http'),
   url: z.string().required(),
   headers: z.dict(String).default({}),
+  oauth: z.union([z.const(undefined), OAuthSchema]),
+  reconnect: ReconnectSchema.default({ ...DEFAULT_RECONNECT_CONFIG }),
   toolCallTimeoutMs: z.number().default(DEFAULT_TOOL_CALL_TIMEOUT_MS),
   elicitationTimeoutMs: z.number().default(DEFAULT_ELICITATION_TIMEOUT_MS),
   elicitationQuestionTimeoutMs: z.number().default(DEFAULT_ELICITATION_QUESTION_TIMEOUT_MS),
@@ -74,8 +126,8 @@ const ConfigSchema = z.object({
 }) as z<Config, Config>
 
 const TOP_LEVEL_KEYS = new Set(['servers'])
-const STDIO_KEYS = new Set(['transport', 'command', 'args', 'env', 'cwd', 'toolCallTimeoutMs', 'elicitationTimeoutMs', 'elicitationQuestionTimeoutMs'])
-const STREAMABLE_HTTP_KEYS = new Set(['transport', 'url', 'headers', 'toolCallTimeoutMs', 'elicitationTimeoutMs', 'elicitationQuestionTimeoutMs'])
+const STDIO_KEYS = new Set(['transport', 'command', 'args', 'env', 'cwd', 'reconnect', 'toolCallTimeoutMs', 'elicitationTimeoutMs', 'elicitationQuestionTimeoutMs'])
+const STREAMABLE_HTTP_KEYS = new Set(['transport', 'url', 'headers', 'oauth', 'reconnect', 'toolCallTimeoutMs', 'elicitationTimeoutMs', 'elicitationQuestionTimeoutMs'])
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -129,15 +181,70 @@ export function validateConfigShape(input: Config): Config {
 
     rejectUnknownKeys(server as Record<string, unknown>, server.transport === 'stdio' ? STDIO_KEYS : STREAMABLE_HTTP_KEYS, path, 'server')
 
-    if (server.transport === 'streamable-http') {
-      let url: URL
-      try {
-        url = new URL(server.url)
-      } catch {
-        fail(`server "${serverName}": "url" must be a valid absolute URL`, [...path, 'url'])
+    if (server.reconnect !== undefined) {
+      const reconnect = server.reconnect as unknown
+      if (!isRecord(reconnect)) fail(`server "${serverName}": "reconnect" must be an object`, [...path, 'reconnect'])
+      rejectUnknownKeys(reconnect, new Set(['enabled', 'initialDelayMs', 'maxDelayMs', 'maxAttempts']), [...path, 'reconnect'], 'reconnect')
+      if (reconnect.enabled !== undefined && typeof reconnect.enabled !== 'boolean') {
+        fail(`server "${serverName}": "reconnect.enabled" must be a boolean`, [...path, 'reconnect', 'enabled'])
       }
-      if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-        fail(`server "${serverName}": "url" must use http or https`, [...path, 'url'])
+      for (const field of ['initialDelayMs', 'maxDelayMs'] as const) {
+        const value = reconnect[field]
+        if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || !Number.isSafeInteger(value) || value <= 0 || value > MAX_TIMER_DELAY_MS)) {
+          fail(`server "${serverName}": "reconnect.${field}" must be a positive integer no greater than ${MAX_TIMER_DELAY_MS}`, [...path, 'reconnect', field])
+        }
+      }
+      if (typeof reconnect.initialDelayMs === 'number' && typeof reconnect.maxDelayMs === 'number'
+        && reconnect.initialDelayMs > reconnect.maxDelayMs) {
+        fail(`server "${serverName}": "reconnect.initialDelayMs" must be less than or equal to "reconnect.maxDelayMs"`, [...path, 'reconnect', 'initialDelayMs'])
+      }
+      const attempts = reconnect.maxAttempts
+      if (attempts !== undefined && (typeof attempts !== 'number' || !Number.isSafeInteger(attempts) || attempts < 1)) {
+        fail(`server "${serverName}": "reconnect.maxAttempts" must be a positive integer`, [...path, 'reconnect', 'maxAttempts'])
+      }
+    }
+
+    if (server.transport === 'streamable-http') {
+      if (server.oauth !== undefined) {
+        const oauth = server.oauth as unknown
+        if (!isRecord(oauth)) fail(`server "${serverName}": "oauth" must be an object`, [...path, 'oauth'])
+        rejectUnknownKeys(oauth, new Set(['clientId', 'scope', 'requestTimeoutMs', 'authorizationTimeoutMs']), [...path, 'oauth'], 'oauth')
+        if (oauth.clientId !== undefined && (typeof oauth.clientId !== 'string' || oauth.clientId.trim() === '')) {
+          fail(`server "${serverName}": "oauth.clientId" must be a non-empty string`, [...path, 'oauth', 'clientId'])
+        }
+        if (oauth.scope !== undefined && typeof oauth.scope !== 'string') {
+          fail(`server "${serverName}": "oauth.scope" must be a string`, [...path, 'oauth', 'scope'])
+        }
+        for (const field of ['requestTimeoutMs', 'authorizationTimeoutMs'] as const) {
+          const value = oauth[field]
+          if (value !== undefined && (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0 || value > MAX_TIMER_DELAY_MS)) {
+            fail(`server "${serverName}": "oauth.${field}" must be a positive integer no greater than ${MAX_TIMER_DELAY_MS}`, [...path, 'oauth', field])
+          }
+        }
+        if (Object.keys((server.headers ?? {}) as Record<string, string>).some(key => key.toLowerCase() === 'authorization')) {
+          fail(`server "${serverName}": "oauth" cannot be combined with an Authorization header`, [...path, 'headers'])
+        }
+      }
+
+      // A URL containing credential templates is validated again after expansion at connect time.
+      if (credentialRefsIn(server.url).length === 0) {
+        let url: URL
+        try {
+          url = new URL(server.url)
+        } catch {
+          fail(`server "${serverName}": "url" must be a valid absolute URL`, [...path, 'url'])
+        }
+        if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+          fail(`server "${serverName}": "url" must use http or https`, [...path, 'url'])
+        }
+      }
+    }
+
+    for (const [value, field] of templatedFields(server)) {
+      try {
+        assertTemplateSyntax(value, `mcp-client(${serverName}).${field}`)
+      } catch (error) {
+        fail((error as Error).message, [...path, field])
       }
     }
 

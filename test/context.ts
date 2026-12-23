@@ -29,6 +29,8 @@ export interface TestContextOptions {
   webServer?: UrlConsentWebServer | undefined
   /** Optional fake durable storage-domain facility for task record persistence. */
   storageDomain?: unknown
+  /** Optional fake DSH credentials provider (references and OAuth records). */
+  credentials?: unknown
 }
 
 export interface TestContext {
@@ -103,6 +105,7 @@ export function createTestContext(options: TestContextOptions = {}): TestContext
       if (name === 'userQuestions') return options.userQuestions
       if (name === 'webServer') return options.webServer
       if (name === 'storageDomain') return options.storageDomain
+      if (name === 'credentials') return options.credentials
       return undefined
     },
   } as unknown as Context

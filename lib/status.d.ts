@@ -11,6 +11,16 @@ export type ServerState = {
     state: 'connected';
     tools: number;
 } | {
+    state: 'reconnecting';
+    attempt: number;
+    maxAttempts: number;
+    nextRetryAt?: number;
+    lastError: string;
+} | {
+    state: 'authorizing';
+    authorizationUrl?: string;
+    lastError?: string;
+} | {
     state: 'failed';
     error: string;
 } | {

@@ -31,6 +31,7 @@
 import {
   Client,
   StreamableHTTPClientTransport,
+  type AuthProvider,
   type CallToolResult,
   type ClientOptions,
   type ElicitRequest,
@@ -47,13 +48,16 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { McpResourceProvider, McpResourceRequest } from '@deepseek-ai/dsh-mcp-resources'
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
-import type { ServerConfig } from './config.js'
+import { DEFAULT_RECONNECT_CONFIG, type ReconnectConfig, type ServerConfig } from './config.js'
 import { describeError } from './errors.js'
 import { LegacyCallToolResponseSchema, LegacyTaskListResultSchema, LegacyTaskResultSchema, LegacyTaskSchema, type LegacyTask } from './legacy-tasks.js'
 import { taskRecordKey, type TaskRecord, type TaskRecordStore } from './task-store.js'
 import { z } from 'zod'
 import type { ServerState } from './status.js'
 import { CLIENT_NAME, CLIENT_VERSION } from './version.js'
+import { SecretRedactor, resolveServerConfig, type CredentialResolver } from './templates.js'
+import { McpOAuth, type OAuthCallbacks } from './oauth.js'
+import { openExternalUrl } from './url-open.js'
 
 type ResourceResult = Awaited<ReturnType<McpResourceProvider['request']>>
 
@@ -101,6 +105,14 @@ function isTaskHandleResult(value: unknown): value is { resultType: 'task'; task
     && (TASK_STATUSES as readonly string[]).includes(candidate.status)
 }
 
+/** Raised when OAuth needs the browser before this connection can proceed. */
+export class OAuthPendingError extends Error {
+  constructor(readonly authorizationUrl: string) {
+    super('OAuth authorization is pending')
+    this.name = 'OAuthPendingError'
+  }
+}
+
 /** Optional callbacks supplied by the plugin context. */
 export interface McpConnectionOptions {
   /**
@@ -124,6 +136,14 @@ export interface McpConnectionOptions {
   taskStore?: TaskRecordStore
   /** Non-fatal diagnostics (for example a failed task-record write). */
   onWarning?: (message: string) => void
+  /** Resolves credential templates for each new connection attempt. */
+  credentials?: CredentialResolver
+  /** Called after a successful reconnect, with a fresh tools/list snapshot. */
+  onReconnected?: (tools: Tool[]) => void
+  /** OAuth owner for a Streamable HTTP server, when configured. */
+  oauth?: McpOAuth
+  /** Browser opener used for OAuth authorization; overridable in tests/hosts. */
+  openAuthorizationUrl?: (url: string) => Promise<void>
 }
 
 /** Per-top-level-request elicitation state. */
@@ -144,7 +164,7 @@ interface ActiveRequest {
 }
 
 /** Build the SDK transport for one resolved server config. */
-export function createTransport(config: ServerConfig): Transport {
+export function createTransport(config: ServerConfig, authProvider?: AuthProvider): Transport {
   switch (config.transport) {
     case 'stdio':
       return new StdioClientTransport({
@@ -158,6 +178,7 @@ export function createTransport(config: ServerConfig): Transport {
     case 'streamable-http':
       return new StreamableHTTPClientTransport(new URL(config.url), {
         requestInit: { headers: config.headers },
+        ...authProvider === undefined ? {} : { authProvider },
       })
   }
 }
@@ -172,11 +193,10 @@ export class McpConnection {
   /** Provider registered with `ctx.mcpResources` while this connection is live. */
   readonly resources: McpResourceProvider
 
-  private readonly client: Client
-  private readonly transport: Transport
+  private client!: Client
+  private transport!: Transport
   private currentStatus: ServerState = { state: 'connecting' }
   private closing: Promise<void> | undefined
-  private closedByUs = false
   /**
    * In-flight requests. Legacy (2025-era) servers can send `elicitation/create`
    * without a protocol-level link to the originating request, so the active
@@ -189,19 +209,55 @@ export class McpConnection {
   private readonly completedElicitationIds = new Set<string>()
   private readonly elicitationCompletionWaiters = new Map<string, Set<() => void>>()
   private readonly elicit?: NonNullable<McpConnectionOptions['elicit']>
-  private readonly tasks: TasksClientExtension
+  private tasks!: TasksClientExtension
   private readonly taskStore?: TaskRecordStore
   private readonly onWarning?: (message: string) => void
   private readonly taskNotificationVersions = new Map<string, number>()
   private readonly taskNotificationWaiters = new Map<string, Set<() => void>>()
   private readonly lifecycleAbort = new AbortController()
+  private readonly redactor = new SecretRedactor()
+  private readonly credentials?: CredentialResolver
+  private readonly clientOptions: Pick<McpConnectionOptions, 'elicit' | 'listChanged'>
+  private closingClient: Promise<void> | undefined
+  private readonly onReconnected?: (tools: Tool[]) => void
+  private readonly oauth?: McpOAuth
+  private readonly openAuthorizationUrl?: (url: string) => Promise<void>
+  private reconnectTimer: ReturnType<typeof setTimeout> | undefined
+  private reconnectAttempts = 0
+  private disposed = false
+  private readonly connectionWaiters = new Set<(connected: boolean) => void>()
+  private readonly activeTaskFollowers = new Set<string>()
+  private readonly resumingTasks = new Set<string>()
 
   constructor(name: string, config: ServerConfig, options: McpConnectionOptions = {}) {
     this.name = name
-    this.config = config
+    this.config = { ...config, reconnect: { ...DEFAULT_RECONNECT_CONFIG, ...(config.reconnect ?? {}) } }
+    this.clientOptions = {
+      ...options.elicit === undefined ? {} : { elicit: options.elicit },
+      ...options.listChanged === undefined ? {} : { listChanged: options.listChanged },
+    }
+    this.credentials = options.credentials
+    this.onReconnected = options.onReconnected
+    this.oauth = options.oauth
+    this.openAuthorizationUrl = options.openAuthorizationUrl
+    this.oauth?.setSecretSink(value => { this.redactor.remember(value) })
     this.elicit = options.elicit
     this.taskStore = options.taskStore
     this.onWarning = options.onWarning
+    this.createClient()
+
+    this.resources = {
+      request: (request, exec) => this.requestResource(request, exec.signal, exec.agent),
+    }
+  }
+
+  /**
+   * Create one SDK client generation. Every generation gets its own transport,
+   * Tasks extension, notification handlers and task-aware dispatch; stale
+   * generations become inert because their `onclose` checks the current client.
+   */
+  private createClient(): void {
+    const options = this.clientOptions
     this.tasks = new TasksClientExtension()
     this.client = new Client(
       { name: CLIENT_NAME, version: CLIENT_VERSION },
@@ -226,25 +282,22 @@ export class McpConnection {
         ...options.listChanged === undefined ? {} : { listChanged: options.listChanged },
       },
     )
+    const current = this.client
     this.installTaskAwareRequestDispatch()
-    this.transport = createTransport(config)
-    this.resources = {
-      request: (request, exec) => this.requestResource(request, exec.signal, exec.agent),
-    }
 
     // 2026 Tasks extension pushes `notifications/tasks`; 2025-11-25 pushes the
     // optional `notifications/tasks/status`. Both are only wakeups: the next
     // tasks/get still provides the validated snapshot (and final result).
-    this.client.setNotificationHandler('notifications/tasks', { params: TaskNotificationParamsSchema }, (params) => {
+    current.setNotificationHandler('notifications/tasks', { params: TaskNotificationParamsSchema }, (params) => {
       this.noteTaskNotification(params.taskId)
     })
-    this.client.setNotificationHandler('notifications/tasks/status', { params: TaskNotificationParamsSchema }, (params) => {
+    current.setNotificationHandler('notifications/tasks/status', { params: TaskNotificationParamsSchema }, (params) => {
       this.noteTaskNotification(params.taskId)
     })
 
     if (options.elicit !== undefined) {
       const elicit = options.elicit
-      this.client.setRequestHandler('elicitation/create', async (request, ctx) => {
+      current.setRequestHandler('elicitation/create', async (request, ctx) => {
         const { agent, resume, context, extendTimeout } = this.beginElicitation()
         try {
           const result = await elicit(request, ctx.mcpReq.signal, agent, context)
@@ -272,7 +325,7 @@ export class McpConnection {
       })
       // 2025-11-25 only: the server reports that the out-of-band URL flow is
       // complete. Wake the waiting question's race so its panel can close.
-      this.client.setNotificationHandler('notifications/elicitation/complete', (notification) => {
+      current.setNotificationHandler('notifications/elicitation/complete', (notification) => {
         const id = notification.params.elicitationId
         this.completedElicitationIds.add(id)
         const waiters = this.elicitationCompletionWaiters.get(id)
@@ -282,11 +335,18 @@ export class McpConnection {
       })
     }
 
-    this.client.onclose = () => {
-      if (this.closedByUs) return
-      if (this.currentStatus.state === 'connected' || this.currentStatus.state === 'connecting') {
-        this.currentStatus = { state: 'failed', error: 'connection closed' }
+    current.onclose = () => {
+      if (this.disposed || current !== this.client) return
+      if (this.currentStatus.state === 'connected') {
+        this.handleConnectionLoss(current, 'connection closed')
       }
+    }
+    current.onerror = (error) => {
+      if (this.disposed || current !== this.client || this.currentStatus.state !== 'connected') return
+      // HTTP transports report network and stream failures through onerror,
+      // not necessarily onclose. Treat an established generation's transport
+      // error as a lost connection and let requests/tasks resume on the next.
+      this.handleConnectionLoss(current, `connection error: ${describeError(error)}`)
     }
   }
 
@@ -311,28 +371,261 @@ export class McpConnection {
     }
   }
 
+  /** Format an error with every resolved or issued secret removed. */
+  private safeText(error: unknown): string {
+    return this.redactor.redact(describeError(error))
+  }
+
+  /** Establish a fresh SDK generation and load its initial tools list. */
+  private async establish(client: Client): Promise<Tool[]> {
+    const resolved = await resolveServerConfig(
+      this.config, this.name, this.credentials, this.redactor, this.lifecycleAbort.signal,
+    )
+    let authProvider: AuthProvider | undefined
+    if (resolved.transport === 'streamable-http' && this.oauth !== undefined) {
+      const acquired = await this.oauth.acquireToken(
+        resolved.url,
+        this.lifecycleAbort.signal,
+        this.oauthCallbacks(),
+      )
+      if (acquired.kind === 'pending') throw new OAuthPendingError(acquired.authorizationUrl)
+      authProvider = this.oauth.transportAuth(resolved.url, this.lifecycleAbort.signal)
+    }
+    this.transport = createTransport(resolved, authProvider)
+    await client.connect(this.transport)
+    if (this.disposed) throw new Error('connection was closed during startup')
+
+    const capabilities = client.getServerCapabilities()
+    const tools = capabilities?.tools === undefined
+      ? []
+      // No cursor: the SDK aggregates every page (bounded by its page cap).
+      : (await client.listTools(undefined, { cacheMode: 'refresh' })).tools
+    if (this.disposed) throw new Error('connection was closed during startup')
+    return tools
+  }
+
+  /** Wake task-follow loops and callers waiting for a successful connection. */
+  private notifyConnection(connected: boolean): void {
+    for (const wake of [...this.connectionWaiters]) wake(connected)
+    if (connected) this.connectionWaiters.clear()
+  }
+
+  /** Connection-owned callbacks for the OAuth owner's browser flow. */
+  private oauthCallbacks(): OAuthCallbacks {
+    return {
+      onAuthorizationUrl: (url) => {
+        if (this.disposed) return
+        this.currentStatus = { state: 'authorizing', authorizationUrl: url }
+        this.notifyConnection(false)
+        const open = this.openAuthorizationUrl ?? openExternalUrl
+        void open(url).catch((error) => {
+          this.onWarning?.(`mcp-client(${this.name}): could not open the OAuth authorization page: ${this.safeText(error)}`)
+        })
+      },
+      onAuthorized: () => { void this.connectAfterAuthorization() },
+      onFailed: (error) => {
+        if (this.disposed) return
+        const text = this.safeText(error)
+        this.currentStatus = { state: 'failed', error: text }
+        this.notifyConnection(false)
+        this.onWarning?.(`mcp-client(${this.name}): ${text}`)
+      },
+    }
+  }
+
+  /** Retry the connection immediately after the browser flow stores a token. */
+  private async connectAfterAuthorization(): Promise<void> {
+    if (this.disposed) return
+    const previous = this.closingClient
+    if (previous !== undefined) await previous
+    if (this.disposed) return
+    this.createClient()
+    const client = this.client
+    this.currentStatus = { state: 'connecting' }
+    try {
+      const tools = await this.establish(client)
+      if (this.disposed || client !== this.client) {
+        await client.close().catch(() => undefined)
+        return
+      }
+      this.currentStatus = { state: 'connected', tools: tools.length }
+      this.reconnectAttempts = 0
+      this.notifyConnection(true)
+      try {
+        this.onReconnected?.(tools)
+      } catch (error) {
+        this.onWarning?.(`mcp-client(${this.name}): OAuth connected but tool registration failed: ${this.safeText(error)}`)
+      }
+      this.resumePendingTasks()
+    } catch (error) {
+      if (this.disposed || client !== this.client) return
+      await this.closeCurrentClient()
+      if (error instanceof OAuthPendingError) return
+      const text = this.safeText(error)
+      this.onWarning?.(`mcp-client(${this.name}): OAuth connection attempt failed: ${text}`)
+      this.queueReconnect(text)
+    }
+  }
+
   /**
-   * Connect and list the server's tools. Rejects (after recording `failed`)
-   * when either step fails; the caller decides how to report it.
+   * Connect and list the server's tools. A successful connection installs the
+   * automatic reconnect supervisor. The initial attempt keeps the historical
+   * fail-fast behavior; reconnect retries only after an established session is
+   * lost.
    */
   async connect(): Promise<Tool[]> {
     try {
-      await this.client.connect(this.transport)
-      if (this.closedByUs) throw new Error('connection was closed during startup')
-
-      const capabilities = this.client.getServerCapabilities()
-      const tools = capabilities?.tools === undefined
-        ? []
-        // No cursor: the SDK aggregates every page (bounded by its page cap).
-        : (await this.client.listTools(undefined, { cacheMode: 'refresh' })).tools
-
-      if (this.closedByUs) throw new Error('connection was closed during startup')
+      const tools = await this.establish(this.client)
       this.currentStatus = { state: 'connected', tools: tools.length }
+      this.notifyConnection(true)
+      this.resumePendingTasks()
       return tools
     } catch (error) {
-      this.currentStatus = { state: 'failed', error: describeError(error) }
-      await this.dispose().catch(() => undefined)
-      throw new Error(`mcp-client(${this.name}): connection failed: ${describeError(error)}`, { cause: error })
+      if (error instanceof OAuthPendingError) return []
+      const text = this.safeText(error)
+      this.currentStatus = { state: 'failed', error: text }
+      await this.closeCurrentClient()
+      throw new Error(`mcp-client(${this.name}): connection failed: ${text}`, { cause: error })
+    }
+  }
+
+  /** Close the current SDK client without disabling the supervisor. */
+  private async closeCurrentClient(): Promise<void> {
+    const client = this.client
+    const closing = Promise.resolve().then(() => client.close()).then(() => undefined, () => undefined)
+    this.closingClient = closing
+    await closing
+  }
+
+  /** Handle an established generation's transport closing or reporting an error. */
+  private handleConnectionLoss(client: Client, reason: string): void {
+    if (this.disposed || client !== this.client || this.currentStatus.state !== 'connected') return
+    const old = client
+    void this.closeCurrentClient()
+    this.queueReconnect(this.redactor.redact(reason))
+  }
+
+  /** Schedule one backoff attempt, or give up after the configured budget. */
+  private queueReconnect(error: string): void {
+    if (this.disposed) return
+    const policy = this.config.reconnect
+    if (!policy.enabled) {
+      this.currentStatus = { state: 'failed', error: `${error} (automatic reconnect is disabled)` }
+      this.notifyConnection(false)
+      return
+    }
+    this.reconnectAttempts += 1
+    if (this.reconnectAttempts > policy.maxAttempts) {
+      this.currentStatus = { state: 'failed', error: `${error} (gave up after ${policy.maxAttempts} reconnect attempts)` }
+      this.notifyConnection(false)
+      this.onWarning?.(`mcp-client(${this.name}): gave up reconnecting after ${policy.maxAttempts} attempts: ${error}`)
+      return
+    }
+    const delay = Math.min(policy.maxDelayMs, policy.initialDelayMs * 2 ** (this.reconnectAttempts - 1))
+    this.currentStatus = {
+      state: 'reconnecting',
+      attempt: this.reconnectAttempts,
+      maxAttempts: policy.maxAttempts,
+      nextRetryAt: Date.now() + delay,
+      lastError: error,
+    }
+    if (this.reconnectTimer !== undefined) clearTimeout(this.reconnectTimer)
+    this.onWarning?.(`mcp-client(${this.name}): reconnecting in ${delay}ms (attempt ${this.reconnectAttempts}/${policy.maxAttempts}): ${error}`)
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = undefined
+      void this.attemptReconnect()
+    }, delay)
+    this.reconnectTimer.unref?.()
+  }
+
+  /** Create a fresh client/transport generation for one reconnect attempt. */
+  private async attemptReconnect(): Promise<void> {
+    if (this.disposed) return
+    const previous = this.closingClient
+    if (previous !== undefined) await previous
+    if (this.disposed) return
+    this.createClient()
+    const client = this.client
+    const attempt = this.reconnectAttempts
+    this.currentStatus = {
+      state: 'reconnecting',
+      attempt,
+      maxAttempts: this.config.reconnect.maxAttempts,
+      lastError: this.currentStatus.state === 'reconnecting' ? this.currentStatus.lastError : 'connection lost',
+    }
+    try {
+      const tools = await this.establish(client)
+      if (this.disposed || client !== this.client) {
+        await client.close().catch(() => undefined)
+        return
+      }
+      this.currentStatus = { state: 'connected', tools: tools.length }
+      this.reconnectAttempts = 0
+      this.notifyConnection(true)
+      try {
+        this.onReconnected?.(tools)
+      } catch (error) {
+        this.onWarning?.(`mcp-client(${this.name}): reconnect succeeded but tool registration failed: ${this.safeText(error)}`)
+      }
+      this.resumePendingTasks()
+    } catch (error) {
+      if (this.disposed || client !== this.client) return
+      await this.closeCurrentClient()
+      if (error instanceof OAuthPendingError) return
+      const text = this.safeText(error)
+      this.onWarning?.(`mcp-client(${this.name}): reconnect attempt ${attempt} failed: ${text}`)
+      this.queueReconnect(text)
+    }
+  }
+
+  /** Whether an error likely came from the connection rather than protocol validation. */
+  private looksLikeConnectionFailure(error: unknown): boolean {
+    const text = this.safeText(error).toLowerCase()
+    return /fetch failed|econn|enotfound|etimedout|eai_again|connection (?:closed|reset|refused|error)|socket|terminated|network|session (?:expired|not found)|http (?:40[14]|50\d)|status: (?:40[14]|50\d)|mcp-session-id|unauthorized|oauth/.test(text)
+  }
+
+  /** Wait until a reconnect succeeds, pausing the caller's tool deadline meanwhile. */
+  private async recoverAfterDisconnect(error: unknown, signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted) return false
+    if (this.currentStatus.state === 'connected') {
+      if (!this.looksLikeConnectionFailure(error)) return false
+      this.handleConnectionLoss(this.client, this.safeText(error))
+    }
+    if (this.currentStatus.state !== 'reconnecting') return false
+    const resumers = [...this.activeRequests].map(request => request.pauseTimeout())
+    try {
+      const connected = await new Promise<boolean>((resolve) => {
+        if (this.currentStatus.state === 'connected') { resolve(true); return }
+        if (this.currentStatus.state !== 'reconnecting') { resolve(false); return }
+        const wake = (value: boolean): void => {
+          this.connectionWaiters.delete(wake)
+          signal.removeEventListener('abort', onAbort)
+          resolve(value)
+        }
+        const onAbort = (): void => wake(false)
+        this.connectionWaiters.add(wake)
+        signal.addEventListener('abort', onAbort, { once: true })
+        if (signal.aborted) onAbort()
+      })
+      return connected && !signal.aborted
+    } finally {
+      for (const resume of resumers.reverse()) resume()
+    }
+  }
+
+  /** Start (or keep) resuming durable tasks for this server after a connection. */
+  private resumePendingTasks(): void {
+    const store = this.taskStore
+    if (store === undefined) return
+    for (const record of store.list()) {
+      if (record.serverName !== this.name) continue
+      if (record.status === 'completed' || record.status === 'failed' || record.status === 'cancelled') continue
+      if (this.activeTaskFollowers.has(record.taskId)) continue
+      void this.resumeTaskRecord(record, this.lifecycleAbort.signal).catch((error) => {
+        if (!this.disposed) {
+          this.onWarning?.(`mcp-client(${this.name}): could not resume task ${record.taskId}: ${this.safeText(error)}`)
+        }
+      })
     }
   }
 
@@ -433,7 +726,11 @@ export class McpConnection {
       if (timedOut) {
         throw new Error(`mcp-client(${this.name}): ${description} timed out after ${timeoutMs} ms`, { cause: error })
       }
-      throw new Error(`mcp-client(${this.name}): ${description} failed: ${describeError(error)}`, { cause: error })
+      const text = this.safeText(error)
+      if (this.currentStatus.state === 'connected' && this.looksLikeConnectionFailure(error)) {
+        this.handleConnectionLoss(this.client, text)
+      }
+      throw new Error(`mcp-client(${this.name}): ${description} failed: ${text}`, { cause: error })
     } finally {
       clearTimer()
       this.activeRequests.delete(active)
@@ -646,33 +943,50 @@ export class McpConnection {
   ): Promise<CallToolResult> {
     const taskId = initialTask.taskId
     let task = initialTask
+    let skipWait = false
+    this.activeTaskFollowers.add(taskId)
     try {
       while (true) {
-        if (task.status === 'input_required' || task.status === 'completed'
-          || task.status === 'failed' || task.status === 'cancelled') {
-          await this.persistTaskState(taskId, toolName, task.status)
-          // tasks/result blocks until terminal and, while waiting on an
-          // input_required task, lets the server send its elicitation requests.
-          const result = await this.client.request(
-            { method: 'tasks/result', params: { taskId } },
-            LegacyTaskResultSchema,
+        try {
+          if (!skipWait && (task.status === 'input_required' || task.status === 'completed'
+            || task.status === 'failed' || task.status === 'cancelled')) {
+            await this.persistTaskState(taskId, toolName, task.status)
+            // tasks/result blocks until terminal and, while waiting on an
+            // input_required task, lets the server send its elicitation requests.
+            const result = await this.client.request(
+              { method: 'tasks/result', params: { taskId } },
+              LegacyTaskResultSchema,
+              requestOptions,
+            ) as unknown as CallToolResult
+            await this.persistTaskState(taskId, toolName, 'completed', { result })
+            return result
+          }
+          if (!skipWait) {
+            await this.persistTaskState(taskId, toolName, task.status)
+            const seen = this.taskNotificationVersions.get(taskId) ?? 0
+            await this.waitForTaskChange(taskId, Math.max(0, task.pollInterval ?? 1_000), signal, seen)
+          }
+          skipWait = false
+          task = await this.client.request(
+            { method: 'tasks/get', params: { taskId } },
+            LegacyTaskSchema,
             requestOptions,
-          ) as unknown as CallToolResult
-          await this.persistTaskState(taskId, toolName, 'completed', { result })
-          return result
+          )
+        } catch (error) {
+          if (!await this.recoverAfterDisconnect(error, signal)) throw error
+          // Re-fetch the same task immediately on the fresh generation; do
+          // not cancel it or treat a transport error as a task failure.
+          skipWait = true
         }
-        await this.persistTaskState(taskId, toolName, task.status)
-        const seen = this.taskNotificationVersions.get(taskId) ?? 0
-        await this.waitForTaskChange(taskId, Math.max(0, task.pollInterval ?? 1_000), signal, seen)
-        task = await this.client.request(
-          { method: 'tasks/get', params: { taskId } },
-          LegacyTaskSchema,
-          requestOptions,
-        )
       }
     } catch (error) {
-      if (cancelOnError) this.cancelLegacyTask(taskId)
+      // A dead transport is not a task failure: never try to cancel a task
+      // merely because the connection is unavailable. Caller aborts and
+      // timeouts still cancel normally while connected.
+      if (cancelOnError && this.currentStatus.state === 'connected') this.cancelLegacyTask(taskId)
       throw error
+    } finally {
+      this.activeTaskFollowers.delete(taskId)
     }
   }
 
@@ -793,7 +1107,7 @@ export class McpConnection {
     try {
       await store.set(record)
     } catch (error) {
-      this.onWarning?.(`mcp-client(${this.name}): could not persist task ${taskId}: ${describeError(error)}`)
+      this.onWarning?.(`mcp-client(${this.name}): could not persist task ${taskId}: ${this.safeText(error)}`)
     }
   }
 
@@ -885,28 +1199,34 @@ export class McpConnection {
    */
   async resumeTaskRecord(record: TaskRecord, signal: AbortSignal): Promise<void> {
     if (record.status === 'completed' || record.status === 'failed' || record.status === 'cancelled') return
+    if (this.activeTaskFollowers.has(record.taskId) || this.resumingTasks.has(record.taskId)) return
     if (this.currentStatus.state !== 'connected') {
       throw new Error(`mcp-client(${this.name}): cannot resume task ${record.taskId}: server is not connected`)
     }
     if (this.client.getProtocolEra() !== record.era) {
       throw new Error(`mcp-client(${this.name}): cannot resume task ${record.taskId}: protocol era changed`)
     }
-    if (record.era === 'modern') {
-      await this.followTask(record.taskId, record.toolName, undefined, signal, false)
-      return
+    this.resumingTasks.add(record.taskId)
+    try {
+      if (record.era === 'modern') {
+        await this.followTask(record.taskId, record.toolName, undefined, signal, false)
+        return
+      }
+      const task = await this.client.request(
+        { method: 'tasks/get', params: { taskId: record.taskId } },
+        LegacyTaskSchema,
+        { signal, timeout: SDK_TIMEOUT_DISABLED_MS },
+      )
+      await this.followLegacyTask(
+        task,
+        record.toolName,
+        signal,
+        { signal, timeout: SDK_TIMEOUT_DISABLED_MS },
+        false,
+      )
+    } finally {
+      this.resumingTasks.delete(record.taskId)
     }
-    const task = await this.client.request(
-      { method: 'tasks/get', params: { taskId: record.taskId } },
-      LegacyTaskSchema,
-      { signal, timeout: SDK_TIMEOUT_DISABLED_MS },
-    )
-    await this.followLegacyTask(
-      task,
-      record.toolName,
-      signal,
-      { signal, timeout: SDK_TIMEOUT_DISABLED_MS },
-      false,
-    )
   }
 
   /**
@@ -924,45 +1244,57 @@ export class McpConnection {
     const answered = new Set(
       this.taskStore?.get(taskRecordKey(this.name, taskId))?.answeredInputKeys ?? [],
     )
-    const subscription = this.startTaskSubscription(taskId, signal)
+    let subscription = this.startTaskSubscription(taskId, signal)
     let terminal: DetailedTask | undefined
+    this.activeTaskFollowers.add(taskId)
     try {
       for (;;) {
-        const seen = this.taskNotificationVersions.get(taskId) ?? 0
-        const task = await this.tasks.get(taskId, {
-          signal,
-          timeout: SDK_TIMEOUT_DISABLED_MS,
-        })
-        if (task.status === 'input_required') {
-          await this.answerTaskInputs(task, answered, agent, signal)
-          await this.persistTaskState(taskId, toolName, task.status, {
-            answeredInputKeys: [...answered],
+        try {
+          const seen = this.taskNotificationVersions.get(taskId) ?? 0
+          const task = await this.tasks.get(taskId, {
+            signal,
+            timeout: SDK_TIMEOUT_DISABLED_MS,
           })
+          if (task.status === 'input_required') {
+            await this.answerTaskInputs(task, answered, agent, signal)
+            await this.persistTaskState(taskId, toolName, task.status, {
+              answeredInputKeys: [...answered],
+            })
+          }
+          if (task.status === 'completed') {
+            await this.persistTaskState(taskId, toolName, 'completed', { result: task.result })
+            terminal = task
+            break
+          }
+          if (task.status === 'failed') {
+            await this.persistTaskState(taskId, toolName, 'failed', { error: JSON.stringify(task.error) })
+            terminal = task
+            break
+          }
+          if (task.status === 'cancelled') {
+            await this.persistTaskState(taskId, toolName, 'cancelled', { error: 'cancelled' })
+            terminal = task
+            break
+          }
+          await this.persistTaskState(taskId, toolName, task.status)
+          await this.waitForTaskChange(taskId, task.pollIntervalMs ?? 1_000, signal, seen)
+        } catch (error) {
+          if (!await this.recoverAfterDisconnect(error, signal)) throw error
+          // The old generation's subscription died with it. Re-open the
+          // taskIds subscription on the new generation when supported, then
+          // continue tasks/get from the same taskId.
+          await subscription.close()
+          subscription = this.startTaskSubscription(taskId, signal)
         }
-        if (task.status === 'completed') {
-          await this.persistTaskState(taskId, toolName, 'completed', { result: task.result })
-          terminal = task
-          break
-        }
-        if (task.status === 'failed') {
-          await this.persistTaskState(taskId, toolName, 'failed', { error: JSON.stringify(task.error) })
-          terminal = task
-          break
-        }
-        if (task.status === 'cancelled') {
-          await this.persistTaskState(taskId, toolName, 'cancelled', { error: 'cancelled' })
-          terminal = task
-          break
-        }
-        await this.persistTaskState(taskId, toolName, task.status)
-        await this.waitForTaskChange(taskId, task.pollIntervalMs ?? 1_000, signal, seen)
       }
     } catch (error) {
       // The wait was interrupted (caller abort/deadline) or an input could
-      // not be answered. Ask the server to cancel, best effort.
-      if (cancelOnError) this.cancelTask(taskId)
+      // not be answered. Ask the server to cancel, best effort — but a
+      // disconnected transport is not a task failure and must stay resumable.
+      if (cancelOnError && this.currentStatus.state === 'connected') this.cancelTask(taskId)
       throw error
     } finally {
+      this.activeTaskFollowers.delete(taskId)
       await subscription.close()
       this.taskNotificationVersions.delete(taskId)
       this.taskNotificationWaiters.delete(taskId)
@@ -1042,11 +1374,18 @@ export class McpConnection {
   /** Close the SDK client (and, for stdio, its child process). Idempotent. */
   dispose(): Promise<void> {
     if (this.closing !== undefined) return this.closing
-    this.closedByUs = true
+    this.disposed = true
+    if (this.reconnectTimer !== undefined) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = undefined
+    }
+    this.oauth?.dispose()
     this.lifecycleAbort.abort(new Error('connection disposed'))
-    if (this.currentStatus.state === 'connected' || this.currentStatus.state === 'connecting') {
+    if (this.currentStatus.state === 'connected' || this.currentStatus.state === 'connecting'
+      || this.currentStatus.state === 'reconnecting' || this.currentStatus.state === 'authorizing') {
       this.currentStatus = { state: 'failed', error: 'connection closed' }
     }
+    this.notifyConnection(false)
     this.closing = Promise.resolve()
       .then(() => this.client.close())
       .then(() => undefined, () => undefined)

@@ -1,6 +1,6 @@
 {
   "name": "@insky2005/dsh-mcp-client",
-  "version": "0.6.2",
+  "version": "0.7.0",
   "description": "An independent DSH bundle that connects external MCP servers and exposes their tools, resources, prompts, elicitation, subscriptions and tasks.",
   "type": "module",
   "license": "MIT",
@@ -44,6 +44,7 @@
     "@deepseek-ai/cordis": "^4.2.1",
     "@deepseek-ai/dsh-agent": "0.3.0-rc.4",
     "@deepseek-ai/dsh-commands": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-credentials": "0.3.0-rc.4",
     "@deepseek-ai/dsh-llm": "0.3.0-rc.4",
     "@deepseek-ai/dsh-mcp-client": "0.3.0-rc.4",
     "@deepseek-ai/dsh-mcp-resources": "0.3.0-rc.4",
@@ -57,6 +58,7 @@
     "@deepseek-ai/cordis": "^4.2.1",
     "@deepseek-ai/dsh-agent": "0.3.0-rc.4",
     "@deepseek-ai/dsh-commands": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-credentials": "0.3.0-rc.4",
     "@deepseek-ai/dsh-llm": "0.3.0-rc.4",
     "@deepseek-ai/dsh-mcp-client": "0.3.0-rc.4",
     "@deepseek-ai/dsh-mcp-resources": "0.3.0-rc.4",

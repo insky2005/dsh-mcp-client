@@ -28,13 +28,20 @@
  * through tasks/update (using the same DSH question flow), and the final tool
  * result is unwrapped for the tool bridge.
  */
-import { type ClientOptions, type ElicitRequest, type ElicitResult, type GetPromptResult, type ListPromptsResult, type Tool, type Transport } from '@modelcontextprotocol/client';
+import { type AuthProvider, type ClientOptions, type ElicitRequest, type ElicitResult, type GetPromptResult, type ListPromptsResult, type Tool, type Transport } from '@modelcontextprotocol/client';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { McpResourceProvider } from '@deepseek-ai/dsh-mcp-resources';
-import type { ServerConfig } from './config.js';
+import { type ServerConfig } from './config.js';
 import { type LegacyTask } from './legacy-tasks.js';
 import { type TaskRecord, type TaskRecordStore } from './task-store.js';
 import type { ServerState } from './status.js';
+import { type CredentialResolver } from './templates.js';
+import { McpOAuth } from './oauth.js';
+/** Raised when OAuth needs the browser before this connection can proceed. */
+export declare class OAuthPendingError extends Error {
+    readonly authorizationUrl: string;
+    constructor(authorizationUrl: string);
+}
 /** Optional callbacks supplied by the plugin context. */
 export interface McpConnectionOptions {
     /**
@@ -53,6 +60,14 @@ export interface McpConnectionOptions {
     taskStore?: TaskRecordStore;
     /** Non-fatal diagnostics (for example a failed task-record write). */
     onWarning?: (message: string) => void;
+    /** Resolves credential templates for each new connection attempt. */
+    credentials?: CredentialResolver;
+    /** Called after a successful reconnect, with a fresh tools/list snapshot. */
+    onReconnected?: (tools: Tool[]) => void;
+    /** OAuth owner for a Streamable HTTP server, when configured. */
+    oauth?: McpOAuth;
+    /** Browser opener used for OAuth authorization; overridable in tests/hosts. */
+    openAuthorizationUrl?: (url: string) => Promise<void>;
 }
 /** Per-top-level-request elicitation state. */
 export interface ElicitationContext {
@@ -62,7 +77,7 @@ export interface ElicitationContext {
     waitForElicitationComplete(elicitationId: string): Promise<void>;
 }
 /** Build the SDK transport for one resolved server config. */
-export declare function createTransport(config: ServerConfig): Transport;
+export declare function createTransport(config: ServerConfig, authProvider?: AuthProvider): Transport;
 /**
  * Owns one MCP `Client` and its lifecycle. `connect()` records failures in
  * `status` instead of letting one bad server break the plugin.
@@ -72,11 +87,10 @@ export declare class McpConnection {
     readonly config: ServerConfig;
     /** Provider registered with `ctx.mcpResources` while this connection is live. */
     readonly resources: McpResourceProvider;
-    private readonly client;
-    private readonly transport;
+    private client;
+    private transport;
     private currentStatus;
     private closing;
-    private closedByUs;
     /**
      * In-flight requests. Legacy (2025-era) servers can send `elicitation/create`
      * without a protocol-level link to the originating request, so the active
@@ -89,24 +103,69 @@ export declare class McpConnection {
     private readonly completedElicitationIds;
     private readonly elicitationCompletionWaiters;
     private readonly elicit?;
-    private readonly tasks;
+    private tasks;
     private readonly taskStore?;
     private readonly onWarning?;
     private readonly taskNotificationVersions;
     private readonly taskNotificationWaiters;
     private readonly lifecycleAbort;
+    private readonly redactor;
+    private readonly credentials?;
+    private readonly clientOptions;
+    private closingClient;
+    private readonly onReconnected?;
+    private readonly oauth?;
+    private readonly openAuthorizationUrl?;
+    private reconnectTimer;
+    private reconnectAttempts;
+    private disposed;
+    private readonly connectionWaiters;
+    private readonly activeTaskFollowers;
+    private readonly resumingTasks;
     constructor(name: string, config: ServerConfig, options?: McpConnectionOptions);
+    /**
+     * Create one SDK client generation. Every generation gets its own transport,
+     * Tasks extension, notification handlers and task-aware dispatch; stale
+     * generations become inert because their `onclose` checks the current client.
+     */
+    private createClient;
     /** Latest connection state, read by `/mcp-status`. */
     get status(): ServerState;
     /** Update the tool count shown by `/mcp-status` after a list change. */
     setToolCount(count: number): void;
     /** Protocol revision negotiated by the SDK, when connected. */
     get protocolVersion(): string | undefined;
+    /** Format an error with every resolved or issued secret removed. */
+    private safeText;
+    /** Establish a fresh SDK generation and load its initial tools list. */
+    private establish;
+    /** Wake task-follow loops and callers waiting for a successful connection. */
+    private notifyConnection;
+    /** Connection-owned callbacks for the OAuth owner's browser flow. */
+    private oauthCallbacks;
+    /** Retry the connection immediately after the browser flow stores a token. */
+    private connectAfterAuthorization;
     /**
-     * Connect and list the server's tools. Rejects (after recording `failed`)
-     * when either step fails; the caller decides how to report it.
+     * Connect and list the server's tools. A successful connection installs the
+     * automatic reconnect supervisor. The initial attempt keeps the historical
+     * fail-fast behavior; reconnect retries only after an established session is
+     * lost.
      */
     connect(): Promise<Tool[]>;
+    /** Close the current SDK client without disabling the supervisor. */
+    private closeCurrentClient;
+    /** Handle an established generation's transport closing or reporting an error. */
+    private handleConnectionLoss;
+    /** Schedule one backoff attempt, or give up after the configured budget. */
+    private queueReconnect;
+    /** Create a fresh client/transport generation for one reconnect attempt. */
+    private attemptReconnect;
+    /** Whether an error likely came from the connection rather than protocol validation. */
+    private looksLikeConnectionFailure;
+    /** Wait until a reconnect succeeds, pausing the caller's tool deadline meanwhile. */
+    private recoverAfterDisconnect;
+    /** Start (or keep) resuming durable tasks for this server after a connection. */
+    private resumePendingTasks;
     /**
      * Shared cancellation, timeout, connection-state and error-context wrapper
      * for every MCP request made over this connection.

@@ -1,4 +1,5 @@
-import type { IncomingMessage, ServerResponse } from 'node:http'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { Socket } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apply, publicToolName } from '../src/index.js'
@@ -6,6 +7,7 @@ import { Config as ConfigSchema, type Config as ConfigShape, type ServerConfig }
 import { McpConnection } from '../src/connection.js'
 import { answerElicitation, elicitationTimeoutFor } from '../src/elicitation.js'
 import type { TaskRecord } from '../src/task-store.js'
+import { startOAuthProtectedServer, type FakeOAuthServer } from './oauth-server.js'
 import { InMemoryTaskStore } from '@modelcontextprotocol/server/ext/tasks'
 import type { UrlConsentRoute, UrlConsentWebServer } from '../src/url-consent.js'
 import {
@@ -61,6 +63,21 @@ async function statusText(harness: TestContext): Promise<string> {
   const result = await definition.handler({} as never)
   if (result.kind !== 'success') throw new Error(`/mcp-status failed: ${result.text}`)
   return result.text ?? ''
+}
+
+async function waitForStatus(
+  harness: TestContext,
+  pattern: RegExp,
+  timeoutMs = 5_000,
+): Promise<string> {
+  const deadline = Date.now() + timeoutMs
+  let text = ''
+  while (Date.now() < deadline) {
+    text = await statusText(harness)
+    if (pattern.test(text)) return text
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  throw new Error(`status did not match ${pattern}: ${text}`)
 }
 
 async function withHttpServer<T>(mode: 'modern' | 'legacy' | 'unauthorized', body: (server: FakeHttpServer) => Promise<T>): Promise<T> {
@@ -185,7 +202,7 @@ function createConsentWebServer(origin = 'http://127.0.0.1:4321'): FakeConsentWe
         },
         end() { return this },
       } as unknown as ServerResponse
-      route.handler({ url: `${target.pathname}${target.search}` } as IncomingMessage, response)
+      route.handler({ url: `${target.pathname}${target.search}`, method: 'GET', headers: { host: target.host } } as IncomingMessage, response)
       return { status, ...location === undefined ? {} : { location } }
     },
   }
@@ -202,6 +219,99 @@ function elicitFormAnswers(): AskUserQuestionAnswer {
       { id: 'comment', selected: [], custom: 'looks good' },
     ],
   }
+}
+
+/** HTTP proxy that can refuse connections while keeping the backend task store alive. */
+function createSwitchableProxy(targetUrl: string, requiredHeaders: Record<string, string> = {}): Promise<{
+  url: string
+  disable(): void
+  enable(): void
+  close(): Promise<void>
+}> {
+  const target = new URL(targetUrl)
+  const sockets = new Set<Socket>()
+  let available = true
+  const server = createServer((req, res) => {
+    void (async () => {
+      if (!available) {
+        res.writeHead(503, { 'content-type': 'text/plain' })
+        res.end('proxy unavailable')
+        return
+      }
+      for (const [name, value] of Object.entries(requiredHeaders)) {
+        if (req.headers[name.toLowerCase()] !== value) {
+          res.writeHead(401, { 'www-authenticate': 'Bearer realm="template-test"' })
+          res.end('unauthorized')
+          return
+        }
+      }
+      try {
+        const chunks: Buffer[] = []
+        for await (const chunk of req) chunks.push(Buffer.from(chunk as Uint8Array))
+        const headers = new Headers()
+        for (const [name, value] of Object.entries(req.headers)) {
+          if (value === undefined || ['host', 'connection', 'content-length'].includes(name)) continue
+          if (Array.isArray(value)) for (const item of value) headers.append(name, item)
+          else headers.set(name, value)
+        }
+        const method = req.method ?? 'GET'
+        const abort = new AbortController()
+        req.once('close', () => abort.abort())
+        const response = await fetch(new URL(req.url ?? '/', target.origin), {
+          method,
+          headers,
+          body: method === 'GET' || method === 'HEAD' ? undefined : Buffer.concat(chunks),
+          signal: abort.signal,
+        })
+        res.statusCode = response.status
+        response.headers.forEach((value, name) => {
+          if (!['content-encoding', 'content-length', 'transfer-encoding', 'connection'].includes(name)) {
+            res.setHeader(name, value)
+          }
+        })
+        res.flushHeaders()
+        if (response.body !== null) {
+          const reader = response.body.getReader()
+          try {
+            for (;;) {
+              const chunk = await reader.read()
+              if (chunk.done) break
+              res.write(Buffer.from(chunk.value))
+            }
+          } finally {
+            reader.releaseLock()
+          }
+        }
+        res.end()
+      } catch (error) {
+        res.statusCode = 502
+        res.end(String(error))
+      }
+    })()
+  })
+  server.on('connection', (socket) => {
+    sockets.add(socket)
+    socket.on('close', () => sockets.delete(socket))
+  })
+  return new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      const port = typeof address === 'object' && address !== null ? address.port : 0
+      resolve({
+        url: `http://127.0.0.1:${port}/mcp`,
+        disable: () => {
+          available = false
+          for (const socket of sockets) socket.destroy()
+        },
+        enable: () => { available = true },
+        close: async () => {
+          for (const socket of sockets) socket.destroy()
+          await new Promise<void>((done) => server.close(() => done()))
+        },
+      })
+    })
+  })
 }
 
 interface QueuedPromptMessage {
@@ -441,9 +551,9 @@ describe('lifecycle', () => {
     }, 5000)
   }, 30_000)
 
-  it('reports a failed status and readable call errors after the connection drops', async () => {
+  it('reports a failed status and readable call errors after a drop with reconnect disabled', async () => {
     const h = createTestContext()
-    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy') }))
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy', { reconnect: { enabled: false } }) }))
     try {
       const pid = Number(textOf(await h.invoke('mcp__demo__pid')))
       expect(pid).toBeGreaterThan(0)
@@ -1380,6 +1490,340 @@ describe('taskId persistence and restart recovery', () => {
   }, 30_000)
 })
 
+
+interface TestOAuthCredentials {
+  records: Map<string, { kind: string; payload: unknown }>
+  resolve(ref: string): Promise<{ value: string } | undefined>
+  readRecord(key: string): Promise<{ kind: string; payload: unknown } | undefined>
+  modifyRecord(
+    key: string,
+    mutate: (current: { kind: string; payload: unknown } | undefined) => Promise<{ kind: string; payload: unknown } | undefined>,
+  ): Promise<{ kind: string; payload: unknown } | undefined>
+  deleteRecord(key: string): Promise<void>
+}
+
+/** In-memory DSH credentials seam with serialized record mutation semantics. */
+function createOAuthCredentials(references: Record<string, string> = {}): TestOAuthCredentials {
+  const records = new Map<string, { kind: string; payload: unknown }>()
+  let chain: Promise<unknown> = Promise.resolve()
+  return {
+    records,
+    async resolve(ref) {
+      const value = references[ref]
+      return value === undefined ? undefined : { value }
+    },
+    async readRecord(key) { return records.get(key) },
+    async modifyRecord(key, mutate) {
+      const run = chain.then(async () => {
+        const next = await mutate(records.get(key))
+        if (next !== undefined) records.set(key, next)
+        return records.get(key)
+      })
+      chain = run.catch(() => undefined)
+      return await run
+    },
+    async deleteRecord(key) { records.delete(key) },
+  }
+}
+
+/** Act as the browser: follow the fake AS redirect, then deliver the DSH callback. */
+async function approveOAuthInBrowser(
+  authorizationUrl: string,
+  webServer: FakeConsentWebServer,
+): Promise<{ status: number; location?: string; callbackStatus?: number }> {
+  const authorization = await fetch(authorizationUrl, { redirect: 'manual' })
+  const location = authorization.headers.get('location') ?? undefined
+  if (authorization.status !== 302 || location === undefined) {
+    throw new Error(`fake authorization endpoint answered ${authorization.status}`)
+  }
+  const callback = webServer.open(location)
+  return { status: authorization.status, location, callbackStatus: callback.status }
+}
+
+describe('credential templates with DSH ctx.credentials', () => {
+  it('uses resolved command/args from ctx.credentials and reports a missing reference by name without leaking secrets', async () => {
+    const present = createTestContext({ credentials: {
+      async resolve(ref: string) {
+        if (ref === 'NODE') return { value: process.execPath }
+        if (ref === 'FAKE_SERVER') return { value: FAKE }
+        if (ref === 'LEAKY_SECRET') return { value: 'must-not-appear-in-status' }
+        return undefined
+      },
+    } })
+    try {
+      const config = stdioConfig('legacy')
+      config.command = '${credential:NODE}'
+      config.args = ['${credential:FAKE_SERVER}', 'legacy']
+      await apply(present.ctx, resolveConfig({ demo: config }))
+      expect(textOf(await present.invoke('mcp__demo__echo', { text: 'via-template' }))).toBe('echo:via-template')
+    } finally {
+      await present.dispose()
+    }
+
+    const missing = createTestContext({ credentials: {
+      async resolve(ref: string) {
+        return ref === 'LEAKY_SECRET' ? { value: 'must-not-appear-in-status' } : undefined
+      },
+    } })
+    try {
+      const config = stdioConfig('legacy')
+      config.command = '${credential:MISSING_COMMAND}'
+      config.args = ['${credential:LEAKY_SECRET}']
+      await apply(missing.ctx, resolveConfig({ demo: config }))
+      const text = await statusText(missing)
+      expect(text).toContain('credential "MISSING_COMMAND" is not configured')
+      expect(text).not.toContain('must-not-appear-in-status')
+      expect(missing.warnings.join('\n')).not.toContain('must-not-appear-in-status')
+    } finally {
+      await missing.dispose()
+    }
+  }, 30_000)
+
+  it('expands HTTP url and Authorization headers before connecting', async () => {
+    const backend = await startFakeHttpServer('modern')
+    const secret = 'header-secret-42'
+    const proxy = await createSwitchableProxy(backend.url, { authorization: `Bearer ${secret}` })
+    const h = createTestContext({ credentials: {
+      async resolve(ref: string) {
+        if (ref === 'BASE_URL') return { value: proxy.url.slice(0, -'/mcp'.length) }
+        if (ref === 'TOKEN') return { value: secret }
+        return undefined
+      },
+    } })
+    try {
+      await apply(h.ctx, resolveConfig({ demo: {
+        transport: 'streamable-http',
+        url: '${credential:BASE_URL}/mcp',
+        headers: { Authorization: 'Bearer ${credential:TOKEN}' },
+        toolCallTimeoutMs: 10_000,
+      } }))
+      expect(textOf(await h.invoke('mcp__demo__echo', { text: 'templated-http' }))).toBe('echo:templated-http')
+    } finally {
+      await h.dispose()
+      await proxy.close()
+      await backend.close()
+    }
+  }, 30_000)
+})
+
+describe('automatic reconnect policy', () => {
+  it('doubles delays up to maxDelayMs and gives up after maxAttempts', async () => {
+    const backend = await startFakeHttpServer('modern')
+    const proxy = await createSwitchableProxy(backend.url)
+    const h = createTestContext()
+    try {
+      await apply(h.ctx, resolveConfig({ demo: httpConfig(proxy.url, {
+        reconnect: { initialDelayMs: 25, maxDelayMs: 40, maxAttempts: 3 },
+      }) }))
+      proxy.disable()
+      void h.invoke('mcp__demo__echo', { text: 'during-outage' }).catch(() => undefined)
+      const failed = await waitForStatus(h, /^demo: failed: /m, 3_000)
+      expect(failed).toContain('gave up after 3 reconnect attempts')
+      const warnings = h.warnings.join('\n')
+      expect(warnings).toContain('reconnecting in 25ms (attempt 1/3)')
+      expect(warnings).toContain('reconnecting in 40ms (attempt 2/3)')
+      expect(warnings).toContain('reconnecting in 40ms (attempt 3/3)')
+      expect(warnings).not.toContain('attempt 4/3')
+    } finally {
+      await h.dispose()
+      await proxy.close()
+      await backend.close()
+    }
+  }, 30_000)
+})
+
+describe('OAuth for streamable-http', () => {
+  it('runs discovery, dynamic registration, browser callback and token exchange; reuses the grant after restart and refreshes it on expiry and 401', async () => {
+    const backend = await startFakeHttpServer('modern')
+    const oauth = await startOAuthProtectedServer(backend.url)
+    const credentials = createOAuthCredentials()
+    const web = createConsentWebServer()
+    const sse: FakeOAuthServer = oauth
+
+    const first = createTestContext({ credentials, webServer: web.server })
+    let tokenBeforeRestart = ''
+    try {
+      await apply(first.ctx, resolveConfig({ demo: httpConfig(sse.mcpUrl, {
+        oauth: { scope: 'mcp:read' },
+        reconnect: { initialDelayMs: 20, maxDelayMs: 80, maxAttempts: 3 },
+      }) }))
+      const status = await waitForStatus(first, /^demo: authorizing /m)
+      const authorizationUrl = /open (https?:\/\/\S+)/.exec(status)?.[1]
+      expect(authorizationUrl).toBeDefined()
+      expect(openUrlMock).toHaveBeenCalledWith(authorizationUrl)
+      expect(sse.registrations()).toBe(1)
+      expect(sse.registeredClientNames()).toEqual(['DeepSeek Harness'])
+      const authorizationRedirect = new URL(authorizationUrl!).searchParams.get('redirect_uri')
+      expect(authorizationRedirect).toMatch(/^http:\/\/127\.0\.0\.1:4321\/mcp\/oauth\/callback\/[0-9a-f]{64}$/)
+      expect(sse.authorizations()).toBe(0)
+
+      const approval = await approveOAuthInBrowser(authorizationUrl!, web)
+      expect(approval.status).toBe(302)
+      expect(approval.callbackStatus).toBe(200)
+      await waitUntil(() => first.tools.has('mcp__demo__echo'), 5_000)
+      expect(await statusText(first)).toMatch(/^demo: connected, \d+ tools$/m)
+      expect(textOf(await first.invoke('mcp__demo__echo', { text: 'oauth-ok' }))).toBe('echo:oauth-ok')
+      expect(sse.authorizations()).toBe(1)
+      expect(sse.tokenRequests()[0]?.grant_type).toBe('authorization_code')
+      expect(sse.tokenRequests()[0]?.client_id).toMatch(/^test-client-/)
+
+      const records = [...credentials.records.values()]
+      expect(records).toHaveLength(1)
+      const payload = records[0]!.payload as {
+        tokens: { access_token: string; refresh_token: string }
+        expiresAt: number
+        clientInformation: { client_id: string }
+      }
+      expect(payload.tokens.access_token).toBe(sse.currentAccessToken())
+      expect(payload.tokens.refresh_token).toMatch(/^refresh-/)
+      expect(payload.expiresAt).toBeGreaterThan(Date.now())
+      tokenBeforeRestart = payload.tokens.access_token
+    } finally {
+      await first.dispose()
+    }
+
+    // A fresh plugin instance uses the same DSH credentials and does not
+    // register or authorize again.
+    const second = createTestContext({ credentials, webServer: web.server })
+    try {
+      await apply(second.ctx, resolveConfig({ demo: httpConfig(sse.mcpUrl, { oauth: { scope: 'mcp:read' } }) }))
+      expect(second.tools.has('mcp__demo__echo')).toBe(true)
+      expect(textOf(await second.invoke('mcp__demo__echo', { text: 'after-restart' }))).toBe('echo:after-restart')
+      expect(sse.registrations()).toBe(1)
+      expect(sse.authorizations()).toBe(1)
+      expect(sse.tokenRequests().filter(request => request.grant_type === 'authorization_code')).toHaveLength(1)
+
+      const record = [...credentials.records.values()][0]!
+      const payload = record.payload as { tokens: { access_token: string }; expiresAt: number }
+      const beforeRefresh = payload.tokens.access_token
+      // An expired access token is refreshed before the next request.
+      payload.expiresAt = Date.now() - 1
+      expect(textOf(await second.invoke('mcp__demo__echo', { text: 'after-expiry' }))).toBe('echo:after-expiry')
+      expect(sse.refreshes()).toBe(1)
+      const refreshedPayload = [...credentials.records.values()][0]!.payload as { tokens: { access_token: string } }
+      expect(refreshedPayload.tokens.access_token).not.toBe(beforeRefresh)
+      expect(sse.currentAccessToken()).not.toBe(tokenBeforeRestart)
+
+      // A server-side 401 also triggers refresh+retry, rather than failing the tool.
+      const refreshed = sse.currentAccessToken()
+      sse.expireAccessToken()
+      expect(textOf(await second.invoke('mcp__demo__echo', { text: 'after-401' }))).toBe('echo:after-401')
+      expect(sse.refreshes()).toBe(2)
+      expect(sse.currentAccessToken()).not.toBe(refreshed)
+
+      // The OAuth bearer token is also reused by the ordinary reconnect
+      // supervisor after a temporary resource-server outage.
+      sse.setAvailable(false)
+      void second.invoke('mcp__demo__echo', { text: 'during-outage' }).catch(() => undefined)
+      await waitForStatus(second, /^demo: reconnecting /m, 3_000)
+      sse.setAvailable(true)
+      await waitForStatus(second, /^demo: connected, \d+ tools$/m, 5_000)
+      expect(textOf(await second.invoke('mcp__demo__echo', { text: 'after-reconnect' }))).toBe('echo:after-reconnect')
+    } finally {
+      await second.dispose()
+      await sse.close()
+      await backend.close()
+    }
+  }, 30_000)
+
+  it('fails clearly and stops waiting when the OAuth authorization times out', async () => {
+    const backend = await startFakeHttpServer('modern')
+    const oauth = await startOAuthProtectedServer(backend.url)
+    const credentials = createOAuthCredentials()
+    const web = createConsentWebServer()
+    const h = createTestContext({ credentials, webServer: web.server })
+    try {
+      await apply(h.ctx, resolveConfig({ demo: httpConfig(oauth.mcpUrl, {
+        oauth: { authorizationTimeoutMs: 80 },
+      }) }))
+      const authorizing = await waitForStatus(h, /^demo: authorizing /m)
+      expect(authorizing).toContain('open ')
+      const failed = await waitForStatus(h, /^demo: failed: /m, 2_000)
+      expect(failed).toContain('OAuth authorization timed out')
+      expect(failed).not.toContain(oauth.currentAccessToken() ?? 'never-issued')
+      expect(h.tools.has('mcp__demo__echo')).toBe(false)
+    } finally {
+      await h.dispose()
+      await oauth.close()
+      await backend.close()
+    }
+  }, 30_000)
+
+  it('reports missing OAuth services and refuses OAuth beside an Authorization header', async () => {
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({ demo: httpConfig('http://127.0.0.1:1/mcp', {
+      oauth: {},
+      reconnect: { enabled: false },
+    }) }))
+    try {
+      expect(await statusText(h)).toContain('OAuth requires DSH\'s ctx.credentials service')
+    } finally {
+      await h.dispose()
+    }
+    expect(() => resolveConfig({ demo: httpConfig('http://127.0.0.1:1/mcp', {
+      oauth: {},
+      headers: { authorization: 'Bearer static' },
+    }) })).toThrow(/cannot be combined with an Authorization header/)
+  })
+})
+
+describe('automatic reconnect', () => {
+  it('reconnects with backoff, re-lists tools, keeps resources/prompts usable, and resumes the same running task', async () => {
+    const listState = { dynamicTool: false }
+    const sharedTasks = new InMemoryTaskStore()
+    const backend = await startFakeHttpServer('modern', {
+      tasks: true,
+      taskStore: sharedTasks,
+      listChanged: true,
+      listChangedState: listState,
+      taskPollIntervalMs: 80,
+    })
+    const proxy = await createSwitchableProxy(backend.url)
+    const disk = createMemoryTaskStorage()
+    const h = createTestContext({ storageDomain: disk.storageDomain })
+    try {
+      const config = httpConfig(proxy.url, {
+        toolCallTimeoutMs: 10_000,
+        reconnect: { enabled: true, initialDelayMs: 20, maxDelayMs: 80, maxAttempts: 30 },
+      })
+      await apply(h.ctx, resolveConfig({ demo: config }))
+
+      const running = h.invoke('mcp__demo__task_slow')
+      void running.catch(() => undefined)
+      await waitUntil(() => disk.records().some(record => record.status === 'working'), 5_000)
+      const taskId = disk.records().find(record => record.status === 'working')!.taskId
+
+      proxy.disable()
+      let reconnecting = false
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        if (/^demo: reconnecting /m.test(await statusText(h))) { reconnecting = true; break }
+        await new Promise(resolve => setTimeout(resolve, 20))
+      }
+      expect(reconnecting).toBe(true)
+      // The server gains a tool while its connection is unavailable. Reconnect
+      // must list and register this new snapshot, not reuse the old list.
+      listState.dynamicTool = true
+      await new Promise(resolve => setTimeout(resolve, 250))
+      proxy.enable()
+      expect(textOf(await running)).toContain('slow-complete')
+      await waitUntil(() => disk.records().some(record => record.taskId === taskId && record.status === 'completed'), 5_000)
+      expect(disk.records().find(record => record.taskId === taskId)?.status).toBe('completed')
+      await waitUntil(() => h.tools.has('mcp__demo__dynamic_tool'), 5_000)
+      expect(h.tools.has('mcp__demo__echo')).toBe(true)
+      expect(await statusText(h)).toMatch(/^demo: connected, \d+ tools$/m)
+
+      const resource = await h.requestResource('demo', { method: 'resources/read', uri: 'note://welcome' })
+      expect(JSON.stringify(resource)).toContain('Hello from the fake MCP server')
+      const prompt = await runPromptCommand(h, 'demo greeting {"name":"Ada"}')
+      expect(prompt.result.kind).toBe('success')
+      expect(prompt.queued[0]?.content?.[0]?.text).toContain('Hello, Ada!')
+    } finally {
+      await h.dispose()
+      await proxy.close()
+      await backend.close()
+    }
+  }, 30_000)
+})
 
 describe('task notifications', () => {
   it('opens a taskIds subscription and wakes polling on notifications/tasks without waiting for the poll interval', async () => {

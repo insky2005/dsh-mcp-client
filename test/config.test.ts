@@ -37,6 +37,7 @@ describe('Config schema', () => {
       toolCallTimeoutMs: DEFAULT_TOOL_CALL_TIMEOUT_MS,
       elicitationTimeoutMs: DEFAULT_ELICITATION_TIMEOUT_MS,
       elicitationQuestionTimeoutMs: DEFAULT_ELICITATION_QUESTION_TIMEOUT_MS,
+      reconnect: { enabled: true, initialDelayMs: 500, maxDelayMs: 30_000, maxAttempts: 10 },
     })
   })
 
@@ -51,6 +52,7 @@ describe('Config schema', () => {
       toolCallTimeoutMs: DEFAULT_TOOL_CALL_TIMEOUT_MS,
       elicitationTimeoutMs: DEFAULT_ELICITATION_TIMEOUT_MS,
       elicitationQuestionTimeoutMs: DEFAULT_ELICITATION_QUESTION_TIMEOUT_MS,
+      reconnect: { enabled: true, initialDelayMs: 500, maxDelayMs: 30_000, maxAttempts: 10 },
     })
   })
 
@@ -144,4 +146,57 @@ describe('Config schema', () => {
       }).some(message => message.includes(field))).toBe(true)
     },
   )
+  it('merges partial reconnect and OAuth settings with their defaults', () => {
+    const result = validate({ servers: { remote: {
+      transport: 'streamable-http',
+      url: 'https://example.test/mcp',
+      oauth: { scope: 'mcp:read' },
+      reconnect: { initialDelayMs: 25 },
+    } } }) as { value: { servers: { remote: Record<string, unknown> } } }
+    expect(result.value.servers.remote.reconnect).toEqual({
+      enabled: true,
+      initialDelayMs: 25,
+      maxDelayMs: 30_000,
+      maxAttempts: 10,
+    })
+    expect(result.value.servers.remote.oauth).toEqual({
+      scope: 'mcp:read',
+      requestTimeoutMs: 10_000,
+      authorizationTimeoutMs: 600_000,
+    })
+  })
+
+  it('rejects invalid reconnect policies and OAuth settings', () => {
+    expect(messages({ servers: { x: {
+      transport: 'stdio', command: 'node', reconnect: { initialDelayMs: 100, maxDelayMs: 50 },
+    } } }).some(message => message.includes('initialDelayMs'))).toBe(true)
+    expect(messages({ servers: { x: {
+      transport: 'stdio', command: 'node', reconnect: { maxAttempts: 0 },
+    } } }).some(message => message.includes('maxAttempts'))).toBe(true)
+    expect(messages({ servers: { x: {
+      transport: 'streamable-http', url: 'https://example.test/mcp', oauth: { authorizationTimeoutMs: 0 },
+    } } }).some(message => message.includes('authorizationTimeoutMs'))).toBe(true)
+    expect(messages({ servers: { x: {
+      transport: 'stdio', command: 'node', oauth: {},
+    } } }).some(message => message.includes('unknown server field "oauth"'))).toBe(true)
+    expect(messages({ servers: { x: {
+      transport: 'streamable-http', url: 'https://example.test/mcp', oauth: {},
+      headers: { Authorization: 'Bearer static' },
+    } } }).some(message => message.includes('cannot be combined'))).toBe(true)
+  })
+
+  it('validates credential template syntax while allowing templated URLs', () => {
+    expect(validate({ servers: { x: {
+      transport: 'streamable-http',
+      url: '${credential:BASE_URL}/mcp',
+      headers: { Authorization: 'Bearer ${credential:TOKEN}' },
+    } } }).messages).toBeUndefined()
+    expect(messages({ servers: { x: {
+      transport: 'streamable-http', url: 'https://example.test/${not-a-credential}',
+    } } }).some(message => message.includes('not a credential template'))).toBe(true)
+    expect(messages({ servers: { x: {
+      transport: 'stdio', command: 'node', args: ['${credential:lowercase-is-invalid}'],
+    } } }).some(message => message.includes('not a credential template'))).toBe(true)
+  })
+
 })

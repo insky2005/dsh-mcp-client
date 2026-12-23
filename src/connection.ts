@@ -443,8 +443,13 @@ export class McpConnection {
   /** Retry the connection immediately after the browser flow stores a token. */
   private async connectAfterAuthorization(): Promise<void> {
     if (this.disposed) return
-    const previous = this.closingClient
-    if (previous !== undefined) await previous
+    // Fresh authorization may be replacing a healthy older generation (the
+    // explicit `/mcp-auth` path). Close that client before publishing the new
+    // one so its old listeners/subscriptions cannot linger.
+    const old = this.client
+    await Promise.resolve()
+      .then(() => old.close())
+      .then(() => undefined, () => undefined)
     if (this.disposed) return
     this.createClient()
     const client = this.client
@@ -487,6 +492,7 @@ export class McpConnection {
       this.oauthServerUrl,
       this.lifecycleAbort.signal,
       this.oauthCallbacks(),
+      true,
     )
     if (acquired.kind === 'pending') return 'pending'
     await this.connectAfterAuthorization()

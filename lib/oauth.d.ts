@@ -135,7 +135,7 @@ export declare class McpOAuth {
      * Return a usable token, or start the browser flow and resolve to `pending`.
      * `onAuthorized` is called from the background callback+exchange completion.
      */
-    acquireToken(serverUrl: string, signal: AbortSignal, callbacks: OAuthCallbacks): Promise<OAuthAcquireResult>;
+    acquireToken(serverUrl: string, signal: AbortSignal, callbacks: OAuthCallbacks, force?: boolean): Promise<OAuthAcquireResult>;
     /** Stop pending browser work; the owning connection's lifecycle does the same through its signal. */
     dispose(): void;
 }

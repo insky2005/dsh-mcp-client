@@ -134,13 +134,13 @@ token、refresh token、expiresAt、动态注册的客户端信息与 discovery 
 
 ### `/mcp-auth`
 
-手动开始一个 streamable-http server 的 OAuth 授权：
+手动强制开始一次全新的 streamable-http OAuth 授权：
 
 ```text
 /mcp-auth authx-mcp
 ```
 
-启动或自动重连本身不会打开浏览器；只有已经保存的 access token / refresh token 无法使用时，status 才显示 `authorizing`。执行该命令后会打开授权 URL 并等待 DSH WebServer 回调，完成后自动重连并注册工具；可反复查看 `/mcp-status` 确认进度。超时会回到 `failed`，可以再次执行 `/mcp-auth`。
+即使当前 grant 仍然有效，这条命令也会清掉旧 token 并重新走授权流程，用于重新授权或切换账号；如果授权服务已有 SSO session，浏览器可能不需要再次输入密码。启动或自动重连本身不会打开浏览器；只有已经保存的 access token / refresh token 无法使用时，status 才显示 `authorizing` 提示。执行该命令后会打开授权 URL 并等待 DSH WebServer 回调，完成后自动重连并注册工具；可反复查看 `/mcp-status` 确认进度。超时会回到 `failed`，可以再次执行 `/mcp-auth`。
 
 ## 工具命名
 

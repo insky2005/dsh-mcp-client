@@ -1746,6 +1746,41 @@ describe('OAuth for streamable-http', () => {
     }
   }, 30_000)
 
+  it('forces a fresh browser authorization from /mcp-auth even when the current grant is still valid', async () => {
+    const backend = await startFakeHttpServer('modern')
+    const oauth = await startOAuthProtectedServer(backend.url)
+    const credentials = createOAuthCredentials()
+    const web = createConsentWebServer()
+    const h = createTestContext({ credentials, webServer: web.server })
+    try {
+      await apply(h.ctx, resolveConfig({ demo: httpConfig(oauth.mcpUrl, { oauth: { scope: 'mcp:read' } }) }))
+      await waitForStatus(h, /^demo: authorizing /m)
+      expect(openUrlMock).not.toHaveBeenCalled()
+      await commandText(h, 'mcp-auth', 'demo')
+      const first = await waitForStatus(h, /open https?:\/\//)
+      await approveOAuthInBrowser(/open (https?:\/\/\S+)/.exec(first)![1]!, web)
+      await waitUntil(() => h.tools.has('mcp__demo__echo'), 5_000)
+      expect(oauth.authorizations()).toBe(1)
+
+      // The grant is valid now. The explicit command must still clear it and
+      // launch another browser authorization instead of silently returning.
+      const opensBefore = openUrlMock.mock.calls.length
+      const text = await commandText(h, 'mcp-auth', 'demo')
+      expect(text).toContain('OAuth authorization started for demo')
+      const second = await waitForStatus(h, /open https?:\/\//)
+      expect(openUrlMock.mock.calls.length).toBe(opensBefore + 1)
+      expect(oauth.authorizations()).toBe(1)
+      await approveOAuthInBrowser(/open (https?:\/\/\S+)/.exec(second)![1]!, web)
+      await waitUntil(() => oauth.authorizations() === 2, 5_000)
+      await waitForStatus(h, /^demo: connected, \d+ tools$/m, 5_000)
+      expect(textOf(await h.invoke('mcp__demo__echo', { text: 'reauthorized' }))).toBe('echo:reauthorized')
+    } finally {
+      await h.dispose()
+      await oauth.close()
+      await backend.close()
+    }
+  }, 30_000)
+
   it('fails clearly and stops waiting when the OAuth authorization times out', async () => {
     const backend = await startFakeHttpServer('modern')
     const oauth = await startOAuthProtectedServer(backend.url)

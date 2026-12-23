@@ -520,19 +520,29 @@ export class McpOAuth {
     serverUrl: string,
     signal: AbortSignal,
     callbacks: OAuthCallbacks,
+    force = false,
   ): Promise<OAuthAcquireResult> {
     if (this.closed) throw new Error(`${this.prefix()}: OAuth is disposed`)
-    try {
-      const token = await this.getAccessToken(serverUrl, signal)
-      return { kind: 'token', token }
-    } catch {
-      // Missing, expired and unrefreshable grants all move through the
-      // interactive authorization flow below. A failed refresh has already
-      // cleared the unusable token.
+    if (!force) {
+      try {
+        const token = await this.getAccessToken(serverUrl, signal)
+        return { kind: 'token', token }
+      } catch {
+        // Missing, expired and unrefreshable grants all move through the
+        // interactive authorization flow below. A failed refresh has already
+        // cleared the unusable token.
+      }
     }
     if (this.pending !== undefined) {
       callbacks.onAuthorizationUrl(this.pending.url)
       return { kind: 'pending', authorizationUrl: this.pending.url }
+    }
+
+    if (force) {
+      // `/mcp-auth` is an explicit request for a fresh grant. Ensure the SDK
+      // cannot satisfy auth() from an existing token and hand it to the
+      // browser again (with consent where the authorization server requires).
+      await this.clearTokens(serverUrl)
     }
 
     // An explicit interactive authorization must use the callback URI of this

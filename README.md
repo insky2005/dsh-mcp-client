@@ -142,8 +142,9 @@ MCP server 可以在 tool call、resource 请求或 prompt 请求期间请求用
 - 在 client capabilities 中声明 `elicitation: { form: {}, url: {} }`。
 - 处理 2026-07-28 的 `resultType: 'input_required'` 响应中的 `elicitation/create` form 或 URL 请求；SDK 的 `inputRequired` 驱动会收集 `inputResponses` 并重试原请求。
 - 处理 legacy 2025 server 发来的 `elicitation/create` 请求。
-- **URL mode**：通过 `userQuestions` 显示 server 的 message、目标域名和可点击的 Markdown 链接（选项 `Continue` / `Decline`）。只有用户选择 Continue 才返回 `accept`，否则返回 `decline`；客户端不会自动打开浏览器。只接受合法 `https:` 绝对 URL，非法协议会在询问用户前报错。
-- URL elicitation 的 `notifications/elicitation/complete` 通知本版本不消费（协议允许忽略，完成状态由 server 的后续结果体现）。
+- **URL mode**：通过 `userQuestions` 显示 server 的 message、目标域名和链接（选项 `Continue` / `Decline`）。只有用户选择 Continue 才返回 `accept`，否则返回 `decline`。选择 Continue 后，host 用系统默认浏览器打开该 URL（macOS `open` / Linux `xdg-open` / Windows `rundll32`）。只接受合法 `https:` 绝对 URL，非法协议会在询问用户前报错。
+- 2026 的 URL 流程里，server 可能在 out-of-band 完成前再次返回同一个 URL 的 `input_required`；同一顶层请求内已同意过的 URL 会复用 consent，**不再弹问题、也不重复打开浏览器**，直接自动返回 `accept`。返回 accept 后，工具 deadline 至少延长 `elicitationTimeoutMs`，给浏览器里的外部操作留时间。
+- legacy 2025 的 `notifications/elicitation/complete` 会被监听并确认；最终结果仍由 server 的原始请求响应决定。2026 没有这个通知，靠 `input_required` 重试推进。
 - 最多进行 **10** 轮 input-required 重试；超过后失败。
 - `toolCallTimeoutMs` 是 MCP 请求等待超时；等待用户回答时**暂停**计时，回答后继续剩余时间。
 - 每次 `userQuestions.ask` 的等待超时为 `max(elicitationTimeoutMs, 问题数 × elicitationQuestionTimeoutMs)`，取整到平台 timer 上限；超时会使该次 elicitation 失败。
@@ -162,6 +163,7 @@ MCP server 可以在 tool call、resource 请求或 prompt 请求期间请求用
 
 - 回答非法（例如 number 字段输入非数字）会抛错并使原 MCP 请求失败；不会继续或自动接受。
 - legacy（2025）elicitation 没有协议级请求关联信息，只能按该连接上当前 in-flight 请求的调用方 agent 归属。若同一连接同时有多个不同 agent 的请求在飞，会拒绝猜测并报错。
+- URL 的“默认浏览器”是 DSH host 所在机器的默认浏览器，适用于 Desktop；远程 Web 部署可能在用户浏览器而不是 host 上，v0.4 暂未区分。
 - 没有 `userQuestions` 服务时不安装 handler、不声明 elicitation capability，其它功能照常可用。
 
 ## 同名 server 与冲突

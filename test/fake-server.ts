@@ -362,25 +362,35 @@ export function createFakeServer(options: FakeServerOptions = {}): McpServer {
   server.registerTool('elicit_url', {
     description: 'Request a URL-mode elicitation from the user.',
   }, async (ctx) => {
+    const request = () => inputRequired.elicitUrl({
+      message: 'Please open the authorization page.',
+      url: 'https://example.test/authorize',
+    })
+
     if (ctx.mcpReq.envelope !== undefined) {
       if (ctx.mcpReq.inputResponses === undefined) {
         return inputRequired({
-          inputRequests: {
-            url: inputRequired.elicitUrl({
-              message: 'Please open the authorization page.',
-              url: 'https://example.test/authorize',
-            }),
-          },
-          requestState: 'stage=url',
+          inputRequests: { url: request() },
+          requestState: 'stage=url:consent',
         })
       }
       const view = inputResponse(ctx.mcpReq.inputResponses, 'url')
-      return {
-        content: [{
-          type: 'text' as const,
-          text: JSON.stringify({ state: ctx.mcpReq.requestState(), view }),
-        }],
+      const state = ctx.mcpReq.requestState<string>()
+      if (view.kind !== 'elicit' || view.action !== 'accept') {
+        return { content: [{ type: 'text' as const, text: JSON.stringify({ state: 'stopped', view }) }] }
       }
+      if (state === 'stage=url:consent') {
+        // Simulate waiting for the user to finish the out-of-band browser flow
+        // before the server learns the result.
+        await sleep(250, ctx.mcpReq.signal)
+        // The out-of-band flow is still pending: re-issue the same URL request.
+        // The client should keep its prior consent and not prompt again.
+        return inputRequired({
+          inputRequests: { url: request() },
+          requestState: 'stage=url:wait',
+        })
+      }
+      return { content: [{ type: 'text' as const, text: JSON.stringify({ state: 'completed', view }) }] }
     }
 
     const result = await ctx.mcpReq.elicitInput({

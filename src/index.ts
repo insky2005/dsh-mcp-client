@@ -15,6 +15,7 @@ import { Config } from './config.js'
 import { McpConnection, type McpConnectionOptions } from './connection.js'
 import { answerElicitation, type ElicitationQuestioner, type ElicitationTimeouts } from './elicitation.js'
 import { describeError } from './errors.js'
+import { openExternalUrl } from './url-open.js'
 import {
   builtInConflictMessage,
   createStatusCommand,
@@ -139,8 +140,11 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     }
     const elicit: McpConnectionOptions['elicit'] = userQuestions === undefined
       ? undefined
-      : (request, signal, agent) =>
-          answerElicitation(request, signal, userQuestions, agent, elicitationTimeouts)
+      : (request, signal, agent, context) => answerElicitation(request, signal, userQuestions, agent, {
+        timeouts: elicitationTimeouts,
+        acceptedUrls: context.acceptedUrls,
+        openUrl: openExternalUrl,
+      })
     const connection = new McpConnection(serverName, serverConfig, elicit === undefined ? {} : { elicit })
     record.connection = connection
     cleanups.push(() => connection.dispose())

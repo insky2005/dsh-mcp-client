@@ -20,6 +20,7 @@ import type {
   AskUserQuestionOption,
 } from '@deepseek-ai/dsh-user-questions'
 import { DEFAULT_ELICITATION_QUESTION_TIMEOUT_MS, DEFAULT_ELICITATION_TIMEOUT_MS } from './config.js'
+import { openExternalUrl } from './url-open.js'
 
 /** The slice of DSH's user-questions service this module needs. */
 export interface ElicitationQuestioner {
@@ -46,6 +47,15 @@ const DEFAULT_ELICITATION_TIMEOUTS: ElicitationTimeouts = {
 
 /** Platform maximum for a single timer; Node clamps larger values to 1 ms. */
 const MAX_TIMER_DELAY_MS = 2_147_483_647
+
+/** Per-request state and host actions supplied by the connection owner. */
+export interface ElicitationAnswerOptions {
+  timeouts?: ElicitationTimeouts
+  /** URLs the user already approved during this top-level MCP request. */
+  acceptedUrls?: Set<string>
+  /** Host browser opener; overridable for tests. */
+  openUrl?: (url: string) => Promise<void>
+}
 
 /**
  * Elicitation budget: `max(minimumMs, questionCount * perQuestionMs)`.
@@ -301,6 +311,8 @@ async function askUrlElicitation(
   signal: AbortSignal,
   agent: Agent | undefined,
   timeoutMs: number,
+  acceptedUrls: Set<string> | undefined,
+  openUrl: (url: string) => Promise<void>,
 ): Promise<ElicitResult> {
   let url: URL
   try {
@@ -311,6 +323,10 @@ async function askUrlElicitation(
   if (url.protocol !== 'https:') {
     throw new Error(`URL elicitation requires an https URL (got ${JSON.stringify(url.protocol)})`)
   }
+  // A 2026-07-28 server may re-issue the same URL request while the user is
+  // still completing the out-of-band flow. Consent from this top-level call
+  // covers those retries, so do not ask (or open the browser) again.
+  if (acceptedUrls?.has(url.href) === true) return { action: 'accept' }
 
   const id = 'mcp-elicitation-url'
   const acceptLabel = 'Continue'
@@ -330,9 +346,11 @@ async function askUrlElicitation(
     timeoutMs,
   })
   const chosen = answer.answers.find(item => item.id === id)
-  return chosen?.selected.includes(acceptLabel) === true
-    ? { action: 'accept' }
-    : { action: 'decline' }
+  if (chosen?.selected.includes(acceptLabel) !== true) return { action: 'decline' }
+
+  await openUrl(url.href)
+  acceptedUrls?.add(url.href)
+  return { action: 'accept' }
 }
 
 /**
@@ -346,12 +364,14 @@ export async function answerElicitation(
   signal: AbortSignal,
   questioner: ElicitationQuestioner,
   agent?: Agent,
-  timeouts: ElicitationTimeouts = DEFAULT_ELICITATION_TIMEOUTS,
+  options: ElicitationAnswerOptions = {},
 ): Promise<ElicitResult> {
+  const timeouts = options.timeouts ?? DEFAULT_ELICITATION_TIMEOUTS
   const params = request.params
   if (params.mode === 'url') {
     return await askUrlElicitation(
-      params.message, params.url, questioner, signal, agent, elicitationTimeoutFor(1, timeouts),
+      params.message, params.url, questioner, signal, agent,
+      elicitationTimeoutFor(1, timeouts), options.acceptedUrls, options.openUrl ?? openExternalUrl,
     )
   }
   if (params.mode !== undefined && params.mode !== 'form') {

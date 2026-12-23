@@ -52,7 +52,18 @@ export interface McpConnectionOptions {
    * declare the elicitation capability and the SDK cannot fulfil
    * `input_required` elicitation requests.
    */
-  elicit?: (request: ElicitRequest, signal: AbortSignal, agent: Agent | undefined) => Promise<ElicitResult>
+  elicit?: (
+    request: ElicitRequest,
+    signal: AbortSignal,
+    agent: Agent | undefined,
+    context: ElicitationContext,
+  ) => Promise<ElicitResult>
+}
+
+/** Per-top-level-request elicitation state. */
+export interface ElicitationContext {
+  /** URL strings the user approved in this top-level request (2026 retries reuse consent). */
+  acceptedUrls: Set<string>
 }
 
 /** One in-flight request: its caller identity and its pausable wall-clock deadline. */
@@ -60,6 +71,8 @@ interface ActiveRequest {
   agent?: Agent
   /** Pause the tool-call deadline until the returned function runs. */
   pauseTimeout(): () => void
+  /** Raise the remaining deadline to at least this many milliseconds. */
+  extendTimeout(ms: number): void
 }
 
 /** Build the SDK transport for one resolved server config. */
@@ -103,6 +116,8 @@ export class McpConnection {
    * paused while a user answers an elicitation.
    */
   private readonly activeRequests = new Set<ActiveRequest>()
+  /** Cleared when no top-level request remains active. */
+  private readonly acceptedUrlElicitations = new Set<string>()
 
   constructor(name: string, config: ServerConfig, options: McpConnectionOptions = {}) {
     this.name = name
@@ -131,13 +146,24 @@ export class McpConnection {
     if (options.elicit !== undefined) {
       const elicit = options.elicit
       this.client.setRequestHandler('elicitation/create', async (request, ctx) => {
-        const { agent, resume } = this.beginElicitation()
+        const { agent, resume, context, extendTimeout } = this.beginElicitation()
         try {
-          return await elicit(request, ctx.mcpReq.signal, agent)
+          const result = await elicit(request, ctx.mcpReq.signal, agent, context)
+          if (request.params.mode === 'url' && result.action === 'accept') {
+            // Once the user consents, give the out-of-band browser flow at
+            // least the elicitation budget to finish before the normal tool
+            // deadline can expire.
+            extendTimeout(this.config.elicitationTimeoutMs)
+          }
+          return result
         } finally {
           resume()
         }
       })
+      // 2025-11-25 only: the server reports that the out-of-band URL flow is
+      // complete. The original tool request resolves separately; acknowledging
+      // this notification avoids an unhandled-notification diagnostic.
+      this.client.setNotificationHandler('notifications/elicitation/complete', () => undefined)
     }
 
     this.client.onclose = () => {
@@ -229,8 +255,18 @@ export class McpConnection {
     }
     startTimer(remaining)
 
+    const extendTimeout = (ms: number): void => {
+      if (pauseCount === 0) {
+        remaining = Math.max(0, remaining - (Date.now() - startedAt))
+        startedAt = Date.now()
+      }
+      remaining = Math.max(remaining, ms)
+      if (pauseCount === 0) startTimer(remaining)
+    }
+
     const active: ActiveRequest = {
       ...agent === undefined ? {} : { agent },
+      extendTimeout,
       pauseTimeout: () => {
         if (pauseCount === 0) {
           clearTimer()
@@ -278,6 +314,7 @@ export class McpConnection {
     } finally {
       clearTimer()
       this.activeRequests.delete(active)
+      if (this.activeRequests.size === 0) this.acceptedUrlElicitations.clear()
     }
   }
 
@@ -287,7 +324,12 @@ export class McpConnection {
    * have no protocol-level request correlation). Refuse to guess when
    * concurrent requests belong to different agents.
    */
-  private beginElicitation(): { agent: Agent | undefined; resume: () => void } {
+  private beginElicitation(): {
+    agent: Agent | undefined
+    resume: () => void
+    context: ElicitationContext
+    extendTimeout: (ms: number) => void
+  } {
     const agents = new Map<Agent['id'], Agent>()
     for (const request of this.activeRequests) {
       if (request.agent !== undefined) agents.set(request.agent.id, request.agent)
@@ -302,6 +344,10 @@ export class McpConnection {
     let resumed = false
     return {
       agent: agents.values().next().value,
+      context: { acceptedUrls: this.acceptedUrlElicitations },
+      extendTimeout: (ms: number) => {
+        for (const request of this.activeRequests) request.extendTimeout(ms)
+      },
       resume: () => {
         if (resumed) return
         resumed = true

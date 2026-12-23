@@ -30,6 +30,14 @@ export interface ElicitationTimeouts {
     /** Per-question allowance; the batch budget grows with question count. */
     perQuestionMs: number;
 }
+/** Per-request state and host actions supplied by the connection owner. */
+export interface ElicitationAnswerOptions {
+    timeouts?: ElicitationTimeouts;
+    /** URLs the user already approved during this top-level MCP request. */
+    acceptedUrls?: Set<string>;
+    /** Host browser opener; overridable for tests. */
+    openUrl?: (url: string) => Promise<void>;
+}
 /**
  * Elicitation budget: `max(minimumMs, questionCount * perQuestionMs)`.
  * Clamped to the platform timer ceiling.
@@ -41,4 +49,4 @@ export declare function elicitationTimeoutFor(questionCount: number, timeouts: E
  * example a non-numeric answer to an integer field) or the question is
  * aborted; both fail the original MCP request.
  */
-export declare function answerElicitation(request: ElicitRequest, signal: AbortSignal, questioner: ElicitationQuestioner, agent?: Agent, timeouts?: ElicitationTimeouts): Promise<ElicitResult>;
+export declare function answerElicitation(request: ElicitRequest, signal: AbortSignal, questioner: ElicitationQuestioner, agent?: Agent, options?: ElicitationAnswerOptions): Promise<ElicitResult>;

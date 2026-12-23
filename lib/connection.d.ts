@@ -30,7 +30,12 @@ export interface McpConnectionOptions {
      * declare the elicitation capability and the SDK cannot fulfil
      * `input_required` elicitation requests.
      */
-    elicit?: (request: ElicitRequest, signal: AbortSignal, agent: Agent | undefined) => Promise<ElicitResult>;
+    elicit?: (request: ElicitRequest, signal: AbortSignal, agent: Agent | undefined, context: ElicitationContext) => Promise<ElicitResult>;
+}
+/** Per-top-level-request elicitation state. */
+export interface ElicitationContext {
+    /** URL strings the user approved in this top-level request (2026 retries reuse consent). */
+    acceptedUrls: Set<string>;
 }
 /** Build the SDK transport for one resolved server config. */
 export declare function createTransport(config: ServerConfig): Transport;
@@ -55,6 +60,8 @@ export declare class McpConnection {
      * paused while a user answers an elicitation.
      */
     private readonly activeRequests;
+    /** Cleared when no top-level request remains active. */
+    private readonly acceptedUrlElicitations;
     constructor(name: string, config: ServerConfig, options?: McpConnectionOptions);
     /** Latest connection state, read by `/mcp-status`. */
     get status(): ServerState;

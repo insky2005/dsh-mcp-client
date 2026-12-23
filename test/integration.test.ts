@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apply, publicToolName } from '../src/index.js'
 import { Config as ConfigSchema, type Config as ConfigShape, type ServerConfig } from '../src/config.js'
 import { McpConnection } from '../src/connection.js'
@@ -14,6 +14,13 @@ import {
 } from './fake-server.js'
 import type { AskUserQuestionAnswer, AskUserQuestionRequest } from '@deepseek-ai/dsh-user-questions'
 import { createTestContext, textOf, type TestContext } from './context.js'
+
+const { openUrlMock } = vi.hoisted(() => ({ openUrlMock: vi.fn(async (_url: string) => {}) }))
+vi.mock('../src/url-open.js', () => ({ openExternalUrl: openUrlMock }))
+
+beforeEach(() => {
+  openUrlMock.mockClear()
+})
 
 const FAKE = fileURLToPath(new URL('./fake-server.ts', import.meta.url))
 
@@ -854,7 +861,11 @@ describe('elicitation', () => {
     await apply(h.ctx, resolveConfig({ demo: stdioConfig('modern') }))
     try {
       const value = await h.invoke('mcp__demo__elicit_url')
+      // The server re-issues the same URL once while the out-of-band flow is
+      // pending; prior consent must carry over without another prompt.
       expect(questions.requests).toHaveLength(1)
+      expect(openUrlMock).toHaveBeenCalledTimes(1)
+      expect(openUrlMock).toHaveBeenCalledWith('https://example.test/authorize')
       const question = questions.requests[0]!.questions[0]!
       expect(question.question).toContain('Please open the authorization page.')
       expect(question.question).toContain('Open the link in your browser')
@@ -866,9 +877,32 @@ describe('elicitation', () => {
         state: string
         view: { kind: string; action: string }
       }
-      expect(parsed.state).toBe('stage=url')
+      expect(parsed.state).toBe('completed')
       expect(parsed.view.kind).toBe('elicit')
       expect(parsed.view.action).toBe('accept')
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('extends the tool deadline after URL consent so the server can wait for out-of-band completion', async () => {
+    const questions = createUserQuestionsService((request) => {
+      const question = request.questions[0]!
+      return { answers: [{ id: question.id, selected: [question.options![0]!.label] }] }
+    })
+    const h = createTestContext({ userQuestions: questions.service, agent: TEST_AGENT })
+    await apply(h.ctx, resolveConfig({
+      demo: stdioConfig('modern', {
+        toolCallTimeoutMs: 80,
+        elicitationTimeoutMs: 2000,
+        elicitationQuestionTimeoutMs: 10,
+      }),
+    }))
+    try {
+      const value = await h.invoke('mcp__demo__elicit_url')
+      expect((JSON.parse(textOf(value)) as { state: string }).state).toBe('completed')
+      expect(questions.requests).toHaveLength(1)
+      expect(openUrlMock).toHaveBeenCalledTimes(1)
     } finally {
       await h.dispose()
     }
@@ -886,6 +920,7 @@ describe('elicitation', () => {
       const parsed = JSON.parse(textOf(value)) as { view: { kind: string; action: string } }
       expect(parsed.view.kind).toBe('elicit')
       expect(parsed.view.action).toBe('decline')
+      expect(openUrlMock).not.toHaveBeenCalled()
     } finally {
       await h.dispose()
     }
@@ -903,6 +938,8 @@ describe('elicitation', () => {
       const result = JSON.parse(textOf(value)) as { action: string }
       expect(result.action).toBe('accept')
       expect(questions.requests).toHaveLength(1)
+      expect(openUrlMock).toHaveBeenCalledTimes(1)
+      expect(openUrlMock).toHaveBeenCalledWith('https://example.test/authorize')
     } finally {
       await h.dispose()
     }

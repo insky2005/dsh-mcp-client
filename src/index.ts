@@ -27,7 +27,7 @@ import {
   type ServerStatusEntry,
 } from './status.js'
 import { createPromptCommand } from './prompts.js'
-import { createTasksCommand } from './tasks-command.js'
+import { createTasksCommand, createTaskListCommand } from './tasks-command.js'
 import { openTaskRecordStore, type DomainTaskRecordStore } from './task-store.js'
 import { buildToolDefinitions, registerToolDefinitions } from './tools.js'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
@@ -137,6 +137,14 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     getConnection: serverName => records.get(serverName)?.connection,
   })))
   cleanups.push(ctx.commands.register(createTasksCommand(() => taskStore?.list() ?? [])))
+  cleanups.push(ctx.commands.register(createTaskListCommand({
+    serverNames,
+    list: async (serverName, signal) => {
+      const connection = records.get(serverName)?.connection
+      if (connection === undefined) throw new Error(`server ${JSON.stringify(serverName)} is not connected`)
+      return await connection.listLegacyTasks(signal)
+    },
+  })))
 
   const builtInNames = readBuiltInServerNames(ctx)
   const userQuestions = ctx.get('userQuestions') as ElicitationQuestioner | undefined

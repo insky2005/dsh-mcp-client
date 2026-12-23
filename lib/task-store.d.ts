@@ -34,6 +34,7 @@ export declare const TaskRecordSchema: z.ZodObject<{
     updatedAt: z.ZodString;
     result: z.ZodOptional<z.ZodUnknown>;
     error: z.ZodOptional<z.ZodString>;
+    answeredInputKeys: z.ZodOptional<z.ZodArray<z.ZodString>>;
 }, z.core.$strip>;
 export type TaskRecord = z.infer<typeof TaskRecordSchema>;
 export declare const TASK_RECORD_DOMAIN: {
@@ -52,6 +53,7 @@ export declare const TASK_RECORD_DOMAIN: {
             updatedAt: string;
             result?: unknown;
             error?: string | undefined;
+            answeredInputKeys?: string[] | undefined;
         }>;
     };
 };

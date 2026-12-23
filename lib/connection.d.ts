@@ -32,6 +32,7 @@ import { type ClientOptions, type ElicitRequest, type ElicitResult, type GetProm
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { McpResourceProvider } from '@deepseek-ai/dsh-mcp-resources';
 import type { ServerConfig } from './config.js';
+import { type LegacyTask } from './legacy-tasks.js';
 import { type TaskRecord, type TaskRecordStore } from './task-store.js';
 import type { ServerState } from './status.js';
 /** Optional callbacks supplied by the plugin context. */
@@ -93,6 +94,7 @@ export declare class McpConnection {
     private readonly onWarning?;
     private readonly taskNotificationVersions;
     private readonly taskNotificationWaiters;
+    private readonly lifecycleAbort;
     constructor(name: string, config: ServerConfig, options?: McpConnectionOptions);
     /** Latest connection state, read by `/mcp-status`. */
     get status(): ServerState;
@@ -119,6 +121,19 @@ export declare class McpConnection {
      * concurrent requests belong to different agents.
      */
     private beginElicitation;
+    /** The agent of the single in-flight caller, when attribution is unambiguous. */
+    private currentAgent;
+    /** Standard-schema validator that accepts either a normal result or a 2026 task handle. */
+    private createTaskAwareResultSchema;
+    /**
+     * Install 2026 CreateTaskResult handling for every request method this
+     * plugin issues besides tools/call (which uses TasksClientExtension). Typed
+     * SDK methods still call `this.request`; overriding that one seam preserves
+     * their pagination and response-cache behavior.
+     */
+    private installTaskAwareRequestDispatch;
+    /** Send one request with a task-aware schema, following any task it returns. */
+    private requestTaskAware;
     /**
      * Forward one `tools/call`, combining the caller's cancellation with a
      * per-call timeout. Errors always name the server and upstream tool.
@@ -132,6 +147,12 @@ export declare class McpConnection {
     private followLegacyTask;
     /** Best-effort 2025 tasks/cancel after an interrupted task wait. */
     private cancelLegacyTask;
+    /**
+     * 2025-11-25 tasks/list (paginated). Returns undefined when the negotiated
+     * protocol or the server does not declare tasks.list; an empty array is a
+     * valid empty page set.
+     */
+    listLegacyTasks(signal: AbortSignal): Promise<LegacyTask[] | undefined>;
     /** Best-effort tasks/cancel after an interrupted wait. */
     private cancelTask;
     /**

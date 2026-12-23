@@ -5,5 +5,11 @@
  */
 import type { CommandDefinition } from '@deepseek-ai/dsh-commands';
 import type { TaskRecord } from './task-store.js';
+import type { LegacyTask } from './legacy-tasks.js';
 export declare function renderTasks(records: readonly TaskRecord[], filter: string): string;
 export declare function createTasksCommand(getRecords: () => readonly TaskRecord[]): CommandDefinition;
+/** `/mcp-task-list`: query 2025-11-25 `tasks/list` on legacy servers that declare it. */
+export declare function createTaskListCommand(options: {
+    serverNames: readonly string[];
+    list: (serverName: string, signal: AbortSignal) => Promise<LegacyTask[] | undefined>;
+}): CommandDefinition;

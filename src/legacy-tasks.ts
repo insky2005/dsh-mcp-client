@@ -35,3 +35,11 @@ export const LegacyCallToolResponseSchema = z.union([
 
 /** tasks/result has the shape of the original request's result (CallToolResult for tools/call). */
 export const LegacyTaskResultSchema = z.record(z.string(), z.unknown())
+
+/** 2025-11-25 tasks/list result: a page of Task objects plus an optional cursor. */
+export const LegacyTaskListResultSchema = z.object({
+  tasks: z.array(LegacyTaskSchema),
+  nextCursor: z.string().optional(),
+}).passthrough()
+
+export type LegacyTaskListResult = z.infer<typeof LegacyTaskListResultSchema>

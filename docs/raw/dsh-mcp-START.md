@@ -490,7 +490,7 @@ dsh plugin --profile desktop add ./insky2005-dsh-mcp-client-0.1.0.tgz
 
 ### Tasks（v0.6）
 
-- 官方扩展 `io.modelcontextprotocol/tasks`（不是核心）：`tasks/get` 轮询、取消、输入；v0.6.1 加 taskId 持久化/重启恢复和 `notifications/tasks` taskIds 订阅。
+- 官方扩展 `io.modelcontextprotocol/tasks`（不是核心）：`tasks/get` 轮询、取消、输入；v0.6.1 加 taskId 持久化/重启恢复和 `notifications/tasks` taskIds 订阅；v0.6.2 补 2026 任意请求 task 结果、2025 tasks/list、related-task metadata、input key 持久去重。
 - 先写 ADR：见 `docs/adr/0001-tasks-extension.md`。结论是 v0.6.0 先 inline polling；不把 task 映射成 DSH job，避免两套生命周期。
 - SDK 2.2.0 没有 2026 Tasks 扩展示例运行时；升级到 2.6.0，使用 `@modelcontextprotocol/client/ext/tasks`。
 

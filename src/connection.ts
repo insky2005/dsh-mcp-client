@@ -36,18 +36,20 @@ import {
   type ElicitRequest,
   type ElicitResult,
   type GetPromptResult,
+  RELATED_TASK_META_KEY,
+  specTypeSchemas,
   type ListPromptsResult,
   type Tool,
   type Transport,
 } from '@modelcontextprotocol/client'
-import { TasksClientExtension, type DetailedTask } from '@modelcontextprotocol/client/ext/tasks'
+import { TasksClientExtension, TASK_STATUSES, type DetailedTask } from '@modelcontextprotocol/client/ext/tasks'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { McpResourceProvider, McpResourceRequest } from '@deepseek-ai/dsh-mcp-resources'
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
 import type { ServerConfig } from './config.js'
 import { describeError } from './errors.js'
-import { LegacyCallToolResponseSchema, LegacyTaskResultSchema, LegacyTaskSchema, type LegacyTask } from './legacy-tasks.js'
+import { LegacyCallToolResponseSchema, LegacyTaskListResultSchema, LegacyTaskResultSchema, LegacyTaskSchema, type LegacyTask } from './legacy-tasks.js'
 import { taskRecordKey, type TaskRecord, type TaskRecordStore } from './task-store.js'
 import { z } from 'zod'
 import type { ServerState } from './status.js'
@@ -63,6 +65,41 @@ const SDK_TIMEOUT_DISABLED_MS = 2_147_483_647
 
 /** Custom notification schemas for both Tasks vocabularies: only taskId is needed to wake polling. */
 const TaskNotificationParamsSchema = z.object({ taskId: z.string() }).passthrough()
+
+/**
+ * 2026 Tasks extension: CreateTaskResult may answer any supported request, not
+ * just tools/call. These are the request methods this plugin actually issues;
+ * their normal result validators come from the SDK's public spec schema set.
+ */
+const TASK_CAPABLE_REQUEST_SCHEMAS = {
+  'tools/list': 'ListToolsResult',
+  'prompts/list': 'ListPromptsResult',
+  'prompts/get': 'GetPromptResult',
+  'resources/list': 'ListResourcesResult',
+  'resources/templates/list': 'ListResourceTemplatesResult',
+  'resources/read': 'ReadResourceResult',
+  'completion/complete': 'CompleteResult',
+} as const
+
+type TaskCapableMethod = keyof typeof TASK_CAPABLE_REQUEST_SCHEMAS
+type TaskCapableSchemaName = (typeof TASK_CAPABLE_REQUEST_SCHEMAS)[TaskCapableMethod]
+
+type TaskHandleResult = { taskId: string; status: TaskRecord['status'] }
+type TaskAwareResult = { kind: 'task'; task: TaskHandleResult } | { kind: 'result'; value: unknown }
+
+function isStandardSchemaLike(value: unknown): boolean {
+  if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return false
+  return typeof (value as { '~standard'?: { validate?: unknown } })['~standard']?.validate === 'function'
+}
+
+function isTaskHandleResult(value: unknown): value is { resultType: 'task'; taskId: string; status: TaskRecord['status'] } {
+  if (typeof value !== 'object' || value === null) return false
+  const candidate = value as { resultType?: unknown; taskId?: unknown; status?: unknown }
+  return candidate.resultType === 'task'
+    && typeof candidate.taskId === 'string'
+    && typeof candidate.status === 'string'
+    && (TASK_STATUSES as readonly string[]).includes(candidate.status)
+}
 
 /** Optional callbacks supplied by the plugin context. */
 export interface McpConnectionOptions {
@@ -157,6 +194,7 @@ export class McpConnection {
   private readonly onWarning?: (message: string) => void
   private readonly taskNotificationVersions = new Map<string, number>()
   private readonly taskNotificationWaiters = new Map<string, Set<() => void>>()
+  private readonly lifecycleAbort = new AbortController()
 
   constructor(name: string, config: ServerConfig, options: McpConnectionOptions = {}) {
     this.name = name
@@ -174,7 +212,7 @@ export class McpConnection {
         // requested with a per-request `task` field, not a client capability).
         capabilities: {
           ...options.elicit === undefined ? {} : { elicitation: { form: {}, url: {} } },
-          tasks: { cancel: {} },
+          tasks: { list: {}, cancel: {} },
         },
         // The SDK defaults to the legacy 2025 handshake. Opt into probing
         // `server/discover` first so both 2026-07-28 and older servers work.
@@ -188,6 +226,7 @@ export class McpConnection {
         ...options.listChanged === undefined ? {} : { listChanged: options.listChanged },
       },
     )
+    this.installTaskAwareRequestDispatch()
     this.transport = createTransport(config)
     this.resources = {
       request: (request, exec) => this.requestResource(request, exec.signal, exec.agent),
@@ -215,7 +254,18 @@ export class McpConnection {
             // deadline can expire.
             extendTimeout(this.config.elicitationTimeoutMs)
           }
-          return result
+          // 2025-11-25: every response related to a task must echo the
+          // related-task metadata it arrived with (e.g. an elicitation issued
+          // while executing a task-augmented tools/call).
+          const relatedTask = (request.params as { _meta?: Record<string, unknown> })._meta?.[RELATED_TASK_META_KEY]
+          if (relatedTask === undefined) return result
+          return {
+            ...result,
+            _meta: {
+              ...(result as { _meta?: Record<string, unknown> })._meta,
+              [RELATED_TASK_META_KEY]: relatedTask,
+            },
+          } as typeof result
         } finally {
           resume()
         }
@@ -453,6 +503,89 @@ export class McpConnection {
     }
   }
 
+  /** The agent of the single in-flight caller, when attribution is unambiguous. */
+  private currentAgent(): Agent | undefined {
+    let found: Agent | undefined
+    for (const request of this.activeRequests) {
+      if (request.agent === undefined) continue
+      if (found === undefined) found = request.agent
+      else if (found.id !== request.agent.id) return undefined
+    }
+    return found
+  }
+
+  /** Standard-schema validator that accepts either a normal result or a 2026 task handle. */
+  private createTaskAwareResultSchema(schemaName: TaskCapableSchemaName): unknown {
+    const normal = specTypeSchemas[schemaName] as unknown as {
+      '~standard': { validate(value: unknown): { issues?: readonly unknown[]; value?: unknown } | Promise<{ issues?: readonly unknown[]; value?: unknown }> }
+    }
+    return {
+      '~standard': {
+        version: 1,
+        vendor: 'dsh-mcp-client',
+        validate: (value: unknown) => {
+          if (isTaskHandleResult(value)) {
+            return { value: { kind: 'task', task: { taskId: value.taskId, status: value.status } } }
+          }
+          const checked = normal['~standard'].validate(value)
+          if (checked instanceof Promise) throw new Error('unexpected async spec schema validation')
+          if (checked.issues !== undefined) return { issues: checked.issues }
+          return { value: { kind: 'result', value: checked.value } }
+        },
+      },
+    }
+  }
+
+  /**
+   * Install 2026 CreateTaskResult handling for every request method this
+   * plugin issues besides tools/call (which uses TasksClientExtension). Typed
+   * SDK methods still call `this.request`; overriding that one seam preserves
+   * their pagination and response-cache behavior.
+   */
+  private installTaskAwareRequestDispatch(): void {
+    const client = this.client as unknown as {
+      request: (...args: any[]) => Promise<any>
+      acceptResultType: (method: string, resultType: string) => unknown
+    }
+    for (const method of Object.keys(TASK_CAPABLE_REQUEST_SCHEMAS)) {
+      client.acceptResultType(method, 'task')
+    }
+    const original = client.request.bind(this.client)
+    client.request = (request: { method: string; params?: Record<string, unknown> }, schemaOrOptions?: unknown, maybeOptions?: unknown): Promise<unknown> => {
+      const schemaName = TASK_CAPABLE_REQUEST_SCHEMAS[request.method as TaskCapableMethod]
+      if (schemaName === undefined || isStandardSchemaLike(schemaOrOptions) || this.client.getProtocolEra() !== 'modern') {
+        return original(request, schemaOrOptions, maybeOptions)
+      }
+      return this.requestTaskAware(original, request, schemaName, schemaOrOptions)
+    }
+  }
+
+  /** Send one request with a task-aware schema, following any task it returns. */
+  private async requestTaskAware(
+    original: (...args: any[]) => Promise<any>,
+    request: { method: string; params?: Record<string, unknown> },
+    schemaName: TaskCapableSchemaName,
+    options: unknown,
+  ): Promise<unknown> {
+    const outcome = await original(
+      request,
+      this.createTaskAwareResultSchema(schemaName),
+      options,
+    ) as TaskAwareResult
+    if (outcome.kind === 'result') return outcome.value
+    const taskId = outcome.task.taskId
+    await this.persistTaskState(taskId, request.method, outcome.task.status)
+    const signal = (options as { signal?: AbortSignal } | undefined)?.signal ?? this.lifecycleAbort.signal
+    const result = await this.followTask(taskId, request.method, this.currentAgent(), signal)
+    const checked = (specTypeSchemas[schemaName] as unknown as {
+      '~standard': { validate(value: unknown): { issues?: readonly unknown[]; value?: unknown } }
+    })['~standard'].validate(result)
+    if (checked.issues !== undefined) {
+      throw new Error(`mcp-client(${this.name}): task ${taskId} completed with an invalid ${request.method} result`)
+    }
+    return checked.value
+  }
+
   /**
    * Forward one `tools/call`, combining the caller's cancellation with a
    * per-call timeout. Errors always name the server and upstream tool.
@@ -554,6 +687,37 @@ export class McpConnection {
     ).catch(() => undefined)
   }
 
+  /**
+   * 2025-11-25 tasks/list (paginated). Returns undefined when the negotiated
+   * protocol or the server does not declare tasks.list; an empty array is a
+   * valid empty page set.
+   */
+  async listLegacyTasks(signal: AbortSignal): Promise<LegacyTask[] | undefined> {
+    if (this.client.getProtocolEra() !== 'legacy') return undefined
+    const capabilities = this.client.getServerCapabilities() as { tasks?: { list?: unknown } } | undefined
+    if (capabilities?.tasks?.list === undefined) return undefined
+    return await this.runRequest(signal, 'tasks/list', undefined, async (options) => {
+      const all: LegacyTask[] = []
+      const seenCursors = new Set<string>()
+      let cursor: string | undefined
+      for (let page = 0; page < 64; page += 1) {
+        const result = await this.client.request(
+          { method: 'tasks/list', params: cursor === undefined ? {} : { cursor } },
+          LegacyTaskListResultSchema,
+          options,
+        )
+        all.push(...result.tasks)
+        if (result.nextCursor === undefined) return all
+        if (seenCursors.has(result.nextCursor)) {
+          throw new Error(`tasks/list returned a repeated cursor ${JSON.stringify(result.nextCursor)}`)
+        }
+        seenCursors.add(result.nextCursor)
+        cursor = result.nextCursor
+      }
+      throw new Error('tasks/list exceeded 64 pages')
+    })
+  }
+
   /** Best-effort tasks/cancel after an interrupted wait. */
   private cancelTask(taskId: string): void {
     void this.tasks.cancel(taskId, { signal: AbortSignal.timeout(2_000) }).catch(() => undefined)
@@ -603,7 +767,7 @@ export class McpConnection {
     taskId: string,
     toolName: string,
     status: TaskRecord['status'],
-    detail: { result?: unknown; error?: string } = {},
+    detail: { result?: unknown; error?: string; answeredInputKeys?: string[] } = {},
   ): Promise<void> {
     const store = this.taskStore
     if (store === undefined) return
@@ -624,6 +788,8 @@ export class McpConnection {
     if (result !== undefined) record.result = result
     const error = detail.error ?? existing?.error
     if (error !== undefined) record.error = error
+    const answeredInputKeys = detail.answeredInputKeys ?? existing?.answeredInputKeys
+    if (answeredInputKeys !== undefined) record.answeredInputKeys = answeredInputKeys
     try {
       await store.set(record)
     } catch (error) {
@@ -755,7 +921,9 @@ export class McpConnection {
     signal: AbortSignal,
     cancelOnError = true,
   ): Promise<CallToolResult> {
-    const answered = new Set<string>()
+    const answered = new Set(
+      this.taskStore?.get(taskRecordKey(this.name, taskId))?.answeredInputKeys ?? [],
+    )
     const subscription = this.startTaskSubscription(taskId, signal)
     let terminal: DetailedTask | undefined
     try {
@@ -767,6 +935,9 @@ export class McpConnection {
         })
         if (task.status === 'input_required') {
           await this.answerTaskInputs(task, answered, agent, signal)
+          await this.persistTaskState(taskId, toolName, task.status, {
+            answeredInputKeys: [...answered],
+          })
         }
         if (task.status === 'completed') {
           await this.persistTaskState(taskId, toolName, 'completed', { result: task.result })
@@ -872,6 +1043,7 @@ export class McpConnection {
   dispose(): Promise<void> {
     if (this.closing !== undefined) return this.closing
     this.closedByUs = true
+    this.lifecycleAbort.abort(new Error('connection disposed'))
     if (this.currentStatus.state === 'connected' || this.currentStatus.state === 'connecting') {
       this.currentStatus = { state: 'failed', error: 'connection closed' }
     }

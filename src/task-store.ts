@@ -31,6 +31,8 @@ export const TaskRecordSchema = z.object({
   result: z.unknown().optional(),
   /** Human-readable failure/cancellation reason for terminal failures. */
   error: z.string().optional(),
+  /** 2026 inputRequest keys already answered for this task (dedupe across restarts). */
+  answeredInputKeys: z.array(z.string()).optional(),
 })
 
 export type TaskRecord = z.infer<typeof TaskRecordSchema>

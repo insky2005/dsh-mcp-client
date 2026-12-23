@@ -76,3 +76,11 @@ v0.6.1 将 v0.6.0 的“不持久化 taskId、不订阅 task 通知”补充为�
 - 2026 Task 创建后发送 `subscriptions/listen`，filter 为 `taskIds: [taskId]`，处理 `notifications/tasks`；2025 处理可选的 `notifications/tasks/status`。通知只用作唤醒轮询，不作为可信快照，轮询仍是 fallback。
 - 增加 `/mcp-tasks` 查询记录和恢复结果。
 - 仍然不把 task 映射成 DSH job；恢复后的结果不会自动注入旧的 tool call。
+
+
+## Addendum（v0.6.2：补齐规范中的 Tasks 行为）
+
+- 2026 CreateTaskResult 不再限于 tools/call：覆盖本插件实际发出的 tools/list、prompts/list、prompts/get、resources/list、resources/templates/list、resources/read、completion/complete。在 client.request 的统一入口接受 task 结果，跟随完成后用 SDK `specTypeSchemas` 校验原方法的最终 result；保留 SDK 各 typed list 方法的分页/缓存。
+- 2025 实现 `tasks/list`（cursor 分页）并声明 client `tasks.list` capability；新增 `/mcp-task-list` 命令。
+- 2025 `related-task` metadata：server 的 elicitation 请求带 related-task 时，client 的 elicitation 响应回带同一个 `_meta` 值（遵循 2025-11-25 Tasks 规范）。
+- 持久化已回答 inputRequest keys，重启恢复时继续去重。

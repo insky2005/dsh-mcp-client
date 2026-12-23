@@ -76,6 +76,7 @@ const server = new Server(
     capabilities: {
       tools: {},
       tasks: {
+        list: {},
         cancel: {},
         requests: { tools: { call: {} } },
       },
@@ -160,6 +161,10 @@ server.setRequestHandler(
         requestedSchema: TASK_VALUE_SCHEMA as never,
         _meta: { 'io.modelcontextprotocol/related-task': { taskId: task.taskId } },
       })
+      const related = (answer as { _meta?: Record<string, unknown> })._meta?.['io.modelcontextprotocol/related-task']
+      if ((related as { taskId?: unknown } | undefined)?.taskId !== task.taskId) {
+        throw new Error('client response omitted related-task metadata')
+      }
       if (answer.action !== 'accept' || answer.content === undefined) {
         task.status = 'cancelled'
       } else {
@@ -182,6 +187,26 @@ server.setRequestHandler(
       content: [{ type: 'text', text }],
       isError: false,
       _meta: { 'io.modelcontextprotocol/related-task': { taskId: task.taskId } },
+    } as never
+  },
+)
+
+server.setRequestHandler(
+  'tasks/list',
+  {
+    params: z.object({ cursor: z.string().optional() }).passthrough(),
+    result: z.object({ tasks: z.array(TaskSchema), nextCursor: z.string().optional() }).passthrough(),
+  },
+  async (params) => {
+    const all = [...TASKS.values()]
+    const start = params.cursor === undefined ? 0 : Number(params.cursor)
+    if (!Number.isInteger(start) || start < 0) throw new Error('invalid tasks/list cursor')
+    const page = all.slice(start, start + 1)
+    for (const task of page) settleIfReady(task)
+    const next = start + page.length < all.length ? String(start + page.length) : undefined
+    return {
+      tasks: page.map(taskView),
+      ...(next === undefined ? {} : { nextCursor: next }),
     } as never
   },
 )

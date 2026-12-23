@@ -84,7 +84,7 @@ async function waitUntil(check: () => boolean, timeoutMs: number): Promise<void>
 async function commandText(harness: TestContext, name: string, rawInput = ''): Promise<string> {
   const definition = harness.commands.get(name)
   if (definition === undefined) throw new Error(`/${name} is not registered`)
-  const result = await definition.handler({ rawInput } as never)
+  const result = await definition.handler({ rawInput, signal: new AbortController().signal } as never)
   if (result.kind !== 'success') throw new Error(`/${name} failed: ${result.text}`)
   return result.text ?? ''
 }
@@ -1436,6 +1436,23 @@ describe('task notifications', () => {
   }, 30_000)
 })
 
+describe('2026 task-returning non-tool requests', () => {
+  it('accepts a CreateTaskResult from resources/read and returns the completed ReadResourceResult', async () => {
+    const config = stdioConfig('modern')
+    config.args = [FAKE, 'modern', 'tasks', 'task-requests']
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({ demo: config }))
+    try {
+      const result = await h.requestResource('demo', { method: 'resources/read', uri: 'task://resource' }) as {
+        contents?: Array<{ text?: string }>
+      }
+      expect(result.contents?.[0]?.text).toBe('task-resource-complete')
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+})
+
 describe('tasks extension cancellation and failure', () => {
   it('fails the tool call when a task settles failed', async () => {
     const config = stdioConfig('modern')
@@ -1477,6 +1494,25 @@ describe('tasks extension cancellation and failure', () => {
   }, 30_000)
 })
 
+
+describe('legacy 2025 tasks/list', () => {
+  it('paginates tasks/list and exposes it through /mcp-task-list', async () => {
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({ demo: {
+      transport: 'stdio', command: process.execPath, args: [LEGACY_TASK_SERVER], toolCallTimeoutMs: 10_000,
+    } }))
+    try {
+      expect(textOf(await h.invoke('mcp__demo__legacy_task_echo'))).toContain('legacy-task-complete')
+      expect(textOf(await h.invoke('mcp__demo__legacy_task_echo'))).toContain('legacy-task-complete')
+      const listing = await commandText(h, 'mcp-task-list')
+      expect(listing).toContain('demo: 2 tasks')
+      expect(listing.match(/\[[a-z_]+\]/g)?.length).toBe(2)
+      expect(listing).toContain('[completed]')
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+})
 
 describe('legacy 2025 task notifications', () => {
   it('wakes polling on notifications/tasks/status and stores the final result', async () => {

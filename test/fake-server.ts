@@ -80,6 +80,8 @@ export interface FakeServerOptions {
   taskStore?: InMemoryTaskStore
   /** Override the Tasks extension's default poll interval (default 25ms in tests). */
   taskPollIntervalMs?: number
+  /** Add a resources/read that answers with a 2026 CreateTaskResult. */
+  taskRequests?: boolean
 }
 
 async function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -517,6 +519,27 @@ export function createFakeServer(options: FakeServerOptions = {}): McpServer {
     })
   }
 
+  if (tasksExtension !== undefined && options.taskRequests === true) {
+    server.registerResource('task-resource', 'task://resource', {
+      title: 'Task resource',
+      description: 'Returns a 2026 task handle for resources/read.',
+      mimeType: 'text/plain',
+    }, async (uri, ctx) => {
+      const task = await tasksExtension.create(ctx, {
+        pollIntervalMs: options.taskPollIntervalMs ?? 25,
+        ttlMs: 60_000,
+      })
+      const handle = taskStore!.handle(task.taskId)
+      void (async () => {
+        await sleep(60, handle.signal)
+        await handle.complete({
+          contents: [{ uri: uri.href, mimeType: 'text/plain', text: 'task-resource-complete' }],
+        } as never)
+      })().catch(() => undefined)
+      return task as never
+    })
+  }
+
   return server
 }
 
@@ -634,5 +657,6 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
     prompts: !process.argv.includes('no-prompts'),
     listChanged: process.argv.includes('list-changed'),
     tasks: process.argv.includes('tasks'),
+    taskRequests: process.argv.includes('task-requests'),
   })
 }

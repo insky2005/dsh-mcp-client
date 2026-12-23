@@ -5,6 +5,8 @@
  */
 import type { CommandDefinition } from '@deepseek-ai/dsh-commands'
 import type { TaskRecord } from './task-store.js'
+import type { LegacyTask } from './legacy-tasks.js'
+import { describeError } from './errors.js'
 
 function resultText(result: unknown): string {
   if (typeof result === 'object' && result !== null) {
@@ -60,5 +62,43 @@ export function createTasksCommand(getRecords: () => readonly TaskRecord[]): Com
       kind: 'success',
       text: renderTasks(getRecords(), invocation.rawInput),
     }),
+  }
+}
+
+
+/** `/mcp-task-list`: query 2025-11-25 `tasks/list` on legacy servers that declare it. */
+export function createTaskListCommand(options: {
+  serverNames: readonly string[]
+  list: (serverName: string, signal: AbortSignal) => Promise<LegacyTask[] | undefined>
+}): CommandDefinition {
+  return {
+    name: 'mcp-task-list',
+    description: 'Query servers supporting 2025-11-25 tasks/list and show their task IDs.',
+    handler: async (invocation) => {
+      const filter = invocation.rawInput.trim()
+      const names = options.serverNames.filter(name => filter === '' || name.includes(filter))
+      if (names.length === 0) return { kind: 'success', text: 'No matching MCP servers.' }
+      const lines: string[] = []
+      for (const name of names) {
+        try {
+          const tasks = await options.list(name, invocation.signal)
+          if (tasks === undefined) {
+            lines.push(`${name}: tasks/list not supported (legacy 2025 capability not declared)`)
+            continue
+          }
+          if (tasks.length === 0) {
+            lines.push(`${name}: no tasks`)
+            continue
+          }
+          lines.push(`${name}: ${tasks.length} task${tasks.length === 1 ? '' : 's'}`)
+          for (const task of tasks) {
+            lines.push(`  ${task.taskId} [${task.status}]${task.statusMessage === undefined ? '' : ` ${task.statusMessage}`}`)
+          }
+        } catch (error) {
+          lines.push(`${name}: failed — ${describeError(error)}`)
+        }
+      }
+      return { kind: 'success', text: lines.join('\n') }
+    },
   }
 }

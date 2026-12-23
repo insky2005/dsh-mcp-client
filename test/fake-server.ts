@@ -20,6 +20,12 @@ import {
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
 
+// Demo knob: stretch the simulated out-of-band wait so its UI is visible.
+const FAKE_URL_DELAY_MS = (() => {
+  const value = Number(process.env.FAKE_URL_DELAY_MS)
+  return Number.isFinite(value) && value >= 0 ? value : 250
+})()
+
 export const FAKE_TOOL_NAMES = ['echo', 'add', 'fail', 'slow', 'dotted.name', 'structured', 'pid', 'elicit_form', 'elicit_twice', 'elicit_loop', 'elicit_url'] as const
 export const FAKE_RESOURCE_URIS = ['note://welcome', 'blob://tiny', 'broken://resource', 'slow://wait'] as const
 export const FAKE_RESOURCE_TEMPLATE = 'greeting://{name}'
@@ -382,7 +388,7 @@ export function createFakeServer(options: FakeServerOptions = {}): McpServer {
       if (state === 'stage=url:consent') {
         // Simulate waiting for the user to finish the out-of-band browser flow
         // before the server learns the result.
-        await sleep(250, ctx.mcpReq.signal)
+        await sleep(FAKE_URL_DELAY_MS, ctx.mcpReq.signal)
         // The out-of-band flow is still pending: re-issue the same URL request.
         // The client should keep its prior consent and not prompt again.
         return inputRequired({
@@ -400,7 +406,7 @@ export function createFakeServer(options: FakeServerOptions = {}): McpServer {
       elicitationId: 'test-elicitation',
     })
     if (result.action === 'accept') {
-      await sleep(250, ctx.mcpReq.signal)
+      await sleep(FAKE_URL_DELAY_MS, ctx.mcpReq.signal)
       await server.server.createElicitationCompletionNotifier('test-elicitation')()
     }
     return { content: [{ type: 'text' as const, text: JSON.stringify(result) }] }

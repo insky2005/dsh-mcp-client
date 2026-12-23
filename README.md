@@ -239,7 +239,7 @@ server.registerTool('elicit_url', { description: 'Request a URL elicitation' }, 
 })
 ```
 
-当前 desktop profile 的 `demo` 和 `demo2026` server 都以 `modern` 模式运行；可以直接调用 `mcp__demo__elicit_url` 或 `mcp__demo2026__elicit_url` 看这个 2026 示例。另配了 `demo2025`（legacy 模式）作为对照：调用 `mcp__demo2025__elicit_url` 可看到 Accept 后的 `waiting for completion` 等待屏。`demo` 本来就已经是 2026，所以它和 `demo2026` 界面完全一样，只是名字不同。
+当前 desktop profile 的 `demo` 和 `demo2026` server 都以 `modern` 模式运行；可以直接调用 `mcp__demo__elicit_url` 或 `mcp__demo2026__elicit_url` 看这个 2026 示例。另配了 `demo2025`（legacy 模式）作为对照：调用 `mcp__demo2025__elicit_url` 可看到 Accept 后的 `waiting for completion` 等待屏。`demo2025` 的 fake server 设置了 `FAKE_URL_DELAY_MS=5000`，让等待屏停留 5 秒；fake server 默认仍是 250ms。`demo` 本来就已经是 2026，所以它和 `demo2026` 界面完全一样，只是名字不同。
 
 ## 同名 server 与冲突
 

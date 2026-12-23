@@ -166,6 +166,29 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
 
   // Available even while servers are still connecting or when none is configured.
   cleanups.push(ctx.commands.register(createStatusCommand(statusEntries)))
+  cleanups.push(ctx.commands.register({
+    name: 'mcp-auth',
+    description: 'Start OAuth authorization for a configured streamable-http MCP server.',
+    handler: async (invocation) => {
+      const serverName = invocation.rawInput.trim()
+      if (serverName === '') return { kind: 'error', text: 'Usage: /mcp-auth <serverName>' }
+      const connection = records.get(serverName)?.connection
+      if (connection === undefined) {
+        return { kind: 'error', text: `MCP server ${JSON.stringify(serverName)} is not configured or has no live connection.` }
+      }
+      try {
+        const outcome = await connection.authorize()
+        return {
+          kind: 'success',
+          text: outcome === 'pending'
+            ? `OAuth authorization started for ${serverName}. Complete it in the browser; /mcp-status shows progress.`
+            : `OAuth authorization for ${serverName} is complete.`,
+        }
+      } catch (error) {
+        return { kind: 'error', text: describeError(error) }
+      }
+    },
+  }))
   cleanups.push(ctx.commands.register(createPromptCommand({
     serverNames,
     getConnection: serverName => records.get(serverName)?.connection,

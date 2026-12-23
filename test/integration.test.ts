@@ -1655,7 +1655,14 @@ describe('OAuth for streamable-http', () => {
       first.provideService('credentials', credentials)
       first.provideService('webServer', web.server)
       await new Promise(resolve => setTimeout(resolve, 0))
-      const status = await waitForStatus(first, /^demo: authorizing /m)
+      const passive = await waitForStatus(first, /^demo: authorizing /m)
+      expect(passive).toContain('run /mcp-auth demo')
+      expect(passive).not.toContain('open http')
+      expect(openUrlMock).not.toHaveBeenCalled()
+
+      const started = await commandText(first, 'mcp-auth', 'demo')
+      expect(started).toContain('OAuth authorization started for demo')
+      const status = await waitForStatus(first, /open https?:\/\//)
       const authorizationUrl = /open (https?:\/\/\S+)/.exec(status)?.[1]
       expect(authorizationUrl).toBeDefined()
       expect(openUrlMock).toHaveBeenCalledWith(authorizationUrl)
@@ -1690,11 +1697,15 @@ describe('OAuth for streamable-http', () => {
       await first.dispose()
     }
 
-    // A fresh plugin instance uses the same DSH credentials and does not
-    // register or authorize again.
-    const second = createTestContext({ credentials, webServer: web.server })
+    // A fresh plugin instance uses the same DSH credentials. The webServer
+    // origin (and loopback callback port) changed across this simulated
+    // restart; that must not invalidate the stored grant or open a browser.
+    const restartedWeb = createConsentWebServer('http://127.0.0.1:4322')
+    const second = createTestContext({ credentials, webServer: restartedWeb.server })
+    openUrlMock.mockClear()
     try {
       await apply(second.ctx, resolveConfig({ demo: httpConfig(sse.mcpUrl, { oauth: { scope: 'mcp:read' } }) }))
+      expect(openUrlMock).not.toHaveBeenCalled()
       expect(second.tools.has('mcp__demo__echo')).toBe(true)
       expect(textOf(await second.invoke('mcp__demo__echo', { text: 'after-restart' }))).toBe('echo:after-restart')
       expect(sse.registrations()).toBe(1)
@@ -1742,9 +1753,13 @@ describe('OAuth for streamable-http', () => {
     const h = createTestContext({ credentials, webServer: web.server })
     try {
       await apply(h.ctx, resolveConfig({ demo: httpConfig(oauth.mcpUrl, {
-        oauth: { authorizationTimeoutMs: 80 },
+        oauth: { authorizationTimeoutMs: 300 },
       }) }))
-      const authorizing = await waitForStatus(h, /^demo: authorizing /m)
+      const waiting = await waitForStatus(h, /^demo: authorizing /m)
+      expect(waiting).toContain('run /mcp-auth demo')
+      expect(openUrlMock).not.toHaveBeenCalled()
+      await commandText(h, 'mcp-auth', 'demo')
+      const authorizing = await waitForStatus(h, /open https?:\/\//)
       expect(authorizing).toContain('open ')
       const failed = await waitForStatus(h, /^demo: failed: /m, 2_000)
       expect(failed).toContain('OAuth authorization timed out')

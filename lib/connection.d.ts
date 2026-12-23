@@ -37,10 +37,9 @@ import { type TaskRecord, type TaskRecordStore } from './task-store.js';
 import type { ServerState } from './status.js';
 import { type CredentialResolver } from './templates.js';
 import { McpOAuth } from './oauth.js';
-/** Raised when OAuth needs the browser before this connection can proceed. */
-export declare class OAuthPendingError extends Error {
-    readonly authorizationUrl: string;
-    constructor(authorizationUrl: string);
+/** Raised when a passive connection needs an explicit browser authorization. */
+export declare class OAuthAuthorizationRequiredError extends Error {
+    constructor();
 }
 /** Optional callbacks supplied by the plugin context. */
 export interface McpConnectionOptions {
@@ -115,6 +114,7 @@ export declare class McpConnection {
     private closingClient;
     private readonly onReconnected?;
     private readonly oauth?;
+    private oauthServerUrl?;
     private readonly openAuthorizationUrl?;
     private reconnectTimer;
     private reconnectAttempts;
@@ -145,6 +145,12 @@ export declare class McpConnection {
     private oauthCallbacks;
     /** Retry the connection immediately after the browser flow stores a token. */
     private connectAfterAuthorization;
+    /**
+     * Explicitly start browser authorization for this server (the `/mcp-auth`
+     * command). Resolves after the URL is opened and the callback is pending;
+     * the background callback/token exchange then reconnects automatically.
+     */
+    authorize(): Promise<'authorized' | 'pending'>;
     /**
      * Connect and list the server's tools. A successful connection installs the
      * automatic reconnect supervisor. The initial attempt keeps the historical

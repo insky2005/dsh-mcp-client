@@ -128,9 +128,19 @@ servers:
           authorizationTimeoutMs: 600000
 ```
 
-实现使用官方 SDK 2.6 的 MCP OAuth 流程：Protected Resource / Authorization Server metadata discovery、动态客户端注册（没有 `clientId` 时）、Authorization Code + PKCE、token exchange。客户端 metadata 使用 `client_name: DeepSeek Harness`，并采用与内置客户端相同的 `/mcp/oauth/callback/<64位hex>` 回调路径形状，以匹配 authx 等部署的 DCR 信任类白名单。回调由 DSH 的 `webServer` 提供，每个 server 使用 `/mcp/oauth/callback/<64位sha256>`（与内置 MCP 客户端相同的 DCR 信任回调形状；在 DSH 中挂到 `webserver/request` 预路由事件上，避免跨站重定向被普通路由的 source check 拒绝；只接受本实例生成的随机 `state`，一次性使用并校验 `iss`）。授权开始时默认浏览器会打开授权 URL；`/mcp-status` 同时显示 `authorizing — open <url>`。`authorizationTimeoutMs` 覆盖浏览器回调与 token exchange，超时后显示 `failed: ... OAuth authorization timed out`。
+实现使用官方 SDK 2.6 的 MCP OAuth 流程：Protected Resource / Authorization Server metadata discovery、动态客户端注册（没有 `clientId` 时）、Authorization Code + PKCE、token exchange。客户端 metadata 使用 `client_name: DeepSeek Harness`，并采用与内置客户端相同的 `/mcp/oauth/callback/<64位hex>` 回调路径形状，以匹配 authx 等部署的 DCR 信任类白名单。回调由 DSH 的 `webServer` 提供，每个 server 使用 `/mcp/oauth/callback/<64位sha256>`（与内置 MCP 客户端相同的 DCR 信任回调形状；在 DSH 中挂到 `webserver/request` 预路由事件上，避免跨站重定向被普通路由的 source check 拒绝；只接受本实例生成的随机 `state`，一次性使用并校验 `iss`）。启动和自动重连是 passive 的：只复用 access token 或 refresh token，不会自动打开浏览器。如果已有凭据无法刷新，该 server 进入 `authorizing` 并提示运行 `/mcp-auth <serverName>`；执行该命令后才打开默认浏览器，`/mcp-status` 同时显示 `authorizing — open <url>`。回调端口在 DSH 重启后会变化，但 token/refresh token 不绑定这个临时端口，不会因此触发重新登录。`authorizationTimeoutMs` 覆盖浏览器回调与 token exchange，超时后显示 `failed: ... OAuth authorization timed out`。
 
-token、refresh token、expiresAt、动态注册的客户端信息与 discovery state 存在 `ctx.credentials` 的 record 中（key 为 `insky2005-dsh-mcp-client/oauth-<hash>`，hash 来自 serverName + 配置 URL，不含 secret）；不会写到配置或状态文本。连接被 401 拒绝但仍在有效期时，通过 refresh token 刷新后重试一次；`expiresAt` 已过时在下一次请求前主动刷新。refresh 失败会清掉不可用 token，下一次重连会重新走授权流程。OAuth 的 bearer token 也复用于自动重连。`oauth` 不能与静态 `Authorization` header 同时配置；需要 `ctx.credentials` 和 DSH `webServer`，缺少时该 server 显示清晰的 `failed` 状态，不影响其他 server。 启动时如果这两个可选服务尚未挂载，插件会通过 Cordis 可选注入等待，服务就绪后再继续初始化，不会在启动顺序竞争时永久停在 `failed`。
+token、refresh token、expiresAt、动态注册的客户端信息与 discovery state 存在 `ctx.credentials` 的 record 中（key 为 `insky2005-dsh-mcp-client/oauth-<hash>`，hash 来自 serverName + 配置 URL，不含 secret）；不会写到配置或状态文本。连接被 401 拒绝但仍在有效期时，通过 refresh token 刷新后重试一次；`expiresAt` 已过时在下一次请求前主动刷新。refresh 失败会清掉不可用 token；下一次连接进入 `authorizing`，由 `/mcp-auth` 显式重新授权，不会自动弹浏览器。OAuth 的 bearer token 也复用于自动重连。`oauth` 不能与静态 `Authorization` header 同时配置；需要 `ctx.credentials` 和 DSH `webServer`，缺少时该 server 显示清晰的 `failed` 状态，不影响其他 server。 启动时如果这两个可选服务尚未挂载，插件会通过 Cordis 可选注入等待，服务就绪后再继续初始化，不会在启动顺序竞争时永久停在 `failed`。
+
+### `/mcp-auth`
+
+手动开始一个 streamable-http server 的 OAuth 授权：
+
+```text
+/mcp-auth authx-mcp
+```
+
+启动或自动重连本身不会打开浏览器；只有已经保存的 access token / refresh token 无法使用时，status 才显示 `authorizing`。执行该命令后会打开授权 URL 并等待 DSH WebServer 回调，完成后自动重连并注册工具；可反复查看 `/mcp-status` 确认进度。超时会回到 `failed`，可以再次执行 `/mcp-auth`。
 
 ## 工具命名
 
@@ -405,7 +415,7 @@ secure: authorizing — open https://auth.example.test/authorize?...
 authx-mcp: conflict — serverName "authx-mcp" 已被内置 MCP manager 使用。...
 ```
 
-状态包括 `connecting`、`connected`（工具数）、`reconnecting`（attempt/maxAttempts、下一次重试时间、最近错误）、`authorizing`（OAuth 授权 URL，可选）、`failed`（可读原因）以及 `conflict`（冲突提示）。`authorizing` 时浏览器可能已完成或尚未打开，status 里的 URL 可用于手动继续。
+状态包括 `connecting`、`connected`（工具数）、`reconnecting`（attempt/maxAttempts、下一次重试时间、最近错误）、`authorizing`（OAuth 授权 URL，可选）、`failed`（可读原因）以及 `conflict`（冲突提示）。无 URL 的 `authorizing` 表示需要运行 `/mcp-auth <serverName>` 开始授权；出现 URL 表示浏览器授权流程已启动，URL 可用于手动继续。
 
 ## 生命周期与错误处理
 

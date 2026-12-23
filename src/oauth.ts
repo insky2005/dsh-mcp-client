@@ -300,7 +300,11 @@ export class McpOAuth {
   private prefix(): string { return `mcp-client(${this.serverName})` }
 
   private usable(record: OAuthRecord | undefined, serverUrl: string): OAuthRecord | undefined {
-    if (record === undefined || record.serverUrl !== serverUrl || record.redirectUri !== this.redirectUri) return undefined
+    // The DSH WebServer uses a fresh loopback port after a restart, so the
+    // redirect URI is intentionally NOT part of token/record identity. Access
+    // tokens and refresh tokens are independent of that ephemeral port; only a
+    // fresh interactive authorization needs the current callback URI.
+    if (record === undefined || record.serverUrl !== serverUrl) return undefined
     if ((record.configuredClientId ?? '') !== (this.config.clientId ?? '')
       || (record.configuredScope ?? '') !== (this.config.scope ?? '')) return undefined
     return record
@@ -405,19 +409,26 @@ export class McpOAuth {
     }
   }
 
-  /** Current bearer token, refreshing an expired grant before a request. */
-  async getAccessToken(serverUrl: string, signal: AbortSignal): Promise<string> {
+  /** Use a stored token or refresh it; undefined means interactive authorization is required. */
+  async tryAccessToken(serverUrl: string, signal: AbortSignal): Promise<string | undefined> {
     const record = await this.read(serverUrl)
-    if (record?.tokens === undefined) throw new Error(`${this.prefix()}: OAuth authorization is required`)
+    if (record?.tokens === undefined) return undefined
     if (record.expiresAt === undefined || record.expiresAt > Date.now() + 30_000) {
       return record.tokens.access_token
     }
     const refreshed = await this.refresh(serverUrl, signal)
     if (refreshed === undefined) {
       await this.clearTokens(serverUrl)
-      throw new Error(`${this.prefix()}: OAuth access token expired and cannot be refreshed`)
+      return undefined
     }
     return refreshed
+  }
+
+  /** Current bearer token, refreshing an expired grant before a request. */
+  async getAccessToken(serverUrl: string, signal: AbortSignal): Promise<string> {
+    const token = await this.tryAccessToken(serverUrl, signal)
+    if (token === undefined) throw new Error(`${this.prefix()}: OAuth authorization is required`)
+    return token
   }
 
   /** Refresh after a resource server rejects the current token with 401. */
@@ -522,6 +533,20 @@ export class McpOAuth {
     if (this.pending !== undefined) {
       callbacks.onAuthorizationUrl(this.pending.url)
       return { kind: 'pending', authorizationUrl: this.pending.url }
+    }
+
+    // An explicit interactive authorization must use the callback URI of this
+    // process. A client registration is bound to the redirect URI it was
+    // registered with, so drop only the old client binding (and stale tokens)
+    // while keeping the durable record under the same credential key.
+    const existing = await this.read(serverUrl)
+    if (existing !== undefined && existing.redirectUri !== this.redirectUri) {
+      await this.update(serverUrl, {
+        redirectUri: this.redirectUri,
+        clientInformation: undefined,
+        tokens: undefined,
+        expiresAt: undefined,
+      })
     }
 
     const state = randomBytes(32).toString('base64url')

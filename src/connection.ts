@@ -105,11 +105,11 @@ function isTaskHandleResult(value: unknown): value is { resultType: 'task'; task
     && (TASK_STATUSES as readonly string[]).includes(candidate.status)
 }
 
-/** Raised when OAuth needs the browser before this connection can proceed. */
-export class OAuthPendingError extends Error {
-  constructor(readonly authorizationUrl: string) {
-    super('OAuth authorization is pending')
-    this.name = 'OAuthPendingError'
+/** Raised when a passive connection needs an explicit browser authorization. */
+export class OAuthAuthorizationRequiredError extends Error {
+  constructor() {
+    super('OAuth authorization is required')
+    this.name = 'OAuthAuthorizationRequiredError'
   }
 }
 
@@ -221,6 +221,7 @@ export class McpConnection {
   private closingClient: Promise<void> | undefined
   private readonly onReconnected?: (tools: Tool[]) => void
   private readonly oauth?: McpOAuth
+  private oauthServerUrl?: string
   private readonly openAuthorizationUrl?: (url: string) => Promise<void>
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined
   private reconnectAttempts = 0
@@ -383,12 +384,18 @@ export class McpConnection {
     )
     let authProvider: AuthProvider | undefined
     if (resolved.transport === 'streamable-http' && this.oauth !== undefined) {
-      const acquired = await this.oauth.acquireToken(
-        resolved.url,
-        this.lifecycleAbort.signal,
-        this.oauthCallbacks(),
-      )
-      if (acquired.kind === 'pending') throw new OAuthPendingError(acquired.authorizationUrl)
+      this.oauthServerUrl = resolved.url
+      // Connections never open the browser passively. Reuse an unexpired
+      // access token or refresh it; an unrefreshable grant waits for the user
+      // to run `/mcp-auth <serverName>`.
+      const token = await this.oauth.tryAccessToken(resolved.url, this.lifecycleAbort.signal)
+      if (token === undefined) {
+        this.currentStatus = {
+          state: 'authorizing',
+          lastError: `OAuth authorization is required — run /mcp-auth ${this.name}`,
+        }
+        throw new OAuthAuthorizationRequiredError()
+      }
       authProvider = this.oauth.transportAuth(resolved.url, this.lifecycleAbort.signal)
     }
     this.transport = createTransport(resolved, authProvider)
@@ -460,11 +467,30 @@ export class McpConnection {
     } catch (error) {
       if (this.disposed || client !== this.client) return
       await this.closeCurrentClient()
-      if (error instanceof OAuthPendingError) return
+      if (error instanceof OAuthAuthorizationRequiredError) return
       const text = this.safeText(error)
       this.onWarning?.(`mcp-client(${this.name}): OAuth connection attempt failed: ${text}`)
       this.queueReconnect(text)
     }
+  }
+
+  /**
+   * Explicitly start browser authorization for this server (the `/mcp-auth`
+   * command). Resolves after the URL is opened and the callback is pending;
+   * the background callback/token exchange then reconnects automatically.
+   */
+  async authorize(): Promise<'authorized' | 'pending'> {
+    if (this.oauth === undefined) throw new Error(`mcp-client(${this.name}): OAuth is not configured`)
+    if (this.oauthServerUrl === undefined) throw new Error(`mcp-client(${this.name}): OAuth endpoint is not resolved yet`)
+    if (this.disposed) throw new Error(`mcp-client(${this.name}): connection is disposed`)
+    const acquired = await this.oauth.acquireToken(
+      this.oauthServerUrl,
+      this.lifecycleAbort.signal,
+      this.oauthCallbacks(),
+    )
+    if (acquired.kind === 'pending') return 'pending'
+    await this.connectAfterAuthorization()
+    return 'authorized'
   }
 
   /**
@@ -481,7 +507,10 @@ export class McpConnection {
       this.resumePendingTasks()
       return tools
     } catch (error) {
-      if (error instanceof OAuthPendingError) return []
+      if (error instanceof OAuthAuthorizationRequiredError) {
+        await this.closeCurrentClient()
+        return []
+      }
       const text = this.safeText(error)
       this.currentStatus = { state: 'failed', error: text }
       await this.closeCurrentClient()
@@ -571,7 +600,7 @@ export class McpConnection {
     } catch (error) {
       if (this.disposed || client !== this.client) return
       await this.closeCurrentClient()
-      if (error instanceof OAuthPendingError) return
+      if (error instanceof OAuthAuthorizationRequiredError) return
       const text = this.safeText(error)
       this.onWarning?.(`mcp-client(${this.name}): reconnect attempt ${attempt} failed: ${text}`)
       this.queueReconnect(text)

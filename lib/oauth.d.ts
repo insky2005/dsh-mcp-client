@@ -122,6 +122,8 @@ export declare class McpOAuth {
     private clearTokens;
     private fetchFor;
     private refresh;
+    /** Use a stored token or refresh it; undefined means interactive authorization is required. */
+    tryAccessToken(serverUrl: string, signal: AbortSignal): Promise<string | undefined>;
     /** Current bearer token, refreshing an expired grant before a request. */
     getAccessToken(serverUrl: string, signal: AbortSignal): Promise<string>;
     /** Refresh after a resource server rejects the current token with 401. */

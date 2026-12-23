@@ -1660,6 +1660,7 @@ describe('OAuth for streamable-http', () => {
       expect(passive).not.toContain('open http')
       expect(openUrlMock).not.toHaveBeenCalled()
 
+      expect(first.commands.get('mcp-auth')?.input?.hint).toBe('<serverName>')
       const started = await commandText(first, 'mcp-auth', 'demo')
       expect(started).toContain('OAuth authorization started for demo')
       const status = await waitForStatus(first, /open https?:\/\//)

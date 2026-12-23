@@ -169,6 +169,7 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
   cleanups.push(ctx.commands.register({
     name: 'mcp-auth',
     description: 'Start OAuth authorization for a configured streamable-http MCP server.',
+    input: { hint: '<serverName>' },
     handler: async (invocation) => {
       const serverName = invocation.rawInput.trim()
       if (serverName === '') return { kind: 'error', text: 'Usage: /mcp-auth <serverName>' }

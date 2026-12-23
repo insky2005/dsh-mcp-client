@@ -142,7 +142,7 @@ MCP server 可以在 tool call、resource 请求或 prompt 请求期间请求用
 - 在 client capabilities 中声明 `elicitation: { form: {}, url: {} }`。
 - 处理 2026-07-28 的 `resultType: 'input_required'` 响应中的 `elicitation/create` form 或 URL 请求；SDK 的 `inputRequired` 驱动会收集 `inputResponses` 并重试原请求。
 - 处理 legacy 2025 server 发来的 `elicitation/create` 请求。
-- **URL mode**：通过 `userQuestions` 显示 server 的 message、目标域名和完整 URL（Markdown 链接，可点击查看/复制）。只有用户选择 Continue 才返回 `accept`，否则返回 `decline`。选择 Continue 后，host 用系统默认浏览器打开该 URL（macOS `open` / Linux `xdg-open` / Windows `rundll32`）。直接点击 detail 里的链接只是手动打开，不会替代 Continue 这个 consent 答案。只接受合法 `https:` 绝对 URL，非法协议会在询问用户前报错。
+- **URL mode**：通过 `userQuestions` 显示 server 的 message、目标域名和完整 URL。URL 用不可点击的 inline code 展示（避免用户误以为点击它就是同意）；只有用户选择 Continue 才返回 `accept`，否则返回 `decline`。选择 Continue 后，host 用系统默认浏览器打开该 URL（macOS `open` / Linux `xdg-open` / Windows `rundll32`）。只接受合法 `https:` 绝对 URL，非法协议会在询问用户前报错。
 - 2026 的 URL 流程里，server 可能在 out-of-band 完成前再次返回同一个 URL 的 `input_required`；同一顶层请求内已同意过的 URL 会复用 consent，**不再弹问题、也不重复打开浏览器**，直接自动返回 `accept`。返回 accept 后，工具 deadline 至少延长 `elicitationTimeoutMs`，给浏览器里的外部操作留时间。
 - legacy 2025 的 `notifications/elicitation/complete` 会被监听并确认；最终结果仍由 server 的原始请求响应决定。2026 没有这个通知，靠 `input_required` 重试推进。
 - 最多进行 **10** 轮 input-required 重试；超过后失败。

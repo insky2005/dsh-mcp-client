@@ -335,7 +335,7 @@ async function askUrlElicitation(
       id,
       header: 'MCP URL request',
       question: `${message}\n\nChoose Continue to open this URL in your default browser.`,
-      detail: `**Target domain:** ${url.host}\n\n[${url.href}](<${url.href}>)\n\nChoosing Continue opens this URL in your default browser. Only continue if you trust this domain.`,
+      detail: `**Target URL:** \`${url.href}\`\n\n**Target domain:** ${url.host}\n\nThe URL is shown for reference only. Choosing Continue opens it in your default browser. Only continue if you trust this domain.`,
       options: [
         { label: acceptLabel, description: 'Open this URL in the default browser and continue.' },
         { label: 'Decline' },

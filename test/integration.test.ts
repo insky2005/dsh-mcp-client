@@ -852,7 +852,7 @@ describe('elicitation', () => {
     expect(asked).toBe(false)
   })
 
-  it('answers modern URL-mode elicitation with explicit consent and shows the target link', async () => {
+  it('answers modern URL-mode elicitation with explicit consent and shows the target URL', async () => {
     const questions = createUserQuestionsService((request) => {
       const question = request.questions[0]!
       return { answers: [{ id: question.id, selected: [question.options![0]!.label] }] }
@@ -871,7 +871,9 @@ describe('elicitation', () => {
       expect(question.question).toContain('Choose Continue to open this URL in your default browser.')
       expect(question.detail).toContain('Target domain:')
       expect(question.detail).toContain('example.test')
-      expect(question.detail).toContain('https://example.test/authorize')
+      expect(question.detail).toContain('`https://example.test/authorize`')
+      // The URL is reference text only: clicking it is not the consent answer.
+      expect(question.detail).not.toContain('](<')
       expect(question.options?.map(option => option.label)).toEqual(['Continue', 'Decline'])
 
       const parsed = JSON.parse(textOf(value)) as {

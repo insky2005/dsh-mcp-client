@@ -871,9 +871,8 @@ describe('elicitation', () => {
       expect(question.question).toContain('Choose Continue to open this URL in your default browser.')
       expect(question.detail).toContain('Target domain:')
       expect(question.detail).toContain('example.test')
-      expect(question.detail).toContain('`https://example.test/authorize`')
-      // The URL is reference text only: clicking it is not the consent answer.
-      expect(question.detail).not.toContain('](<')
+      expect(question.detail).toContain('[https://example.test/authorize](<https://example.test/authorize>)')
+      expect(question.detail).toContain('does not answer this question')
       expect(question.options?.map(option => option.label)).toEqual(['Continue', 'Decline'])
 
       const parsed = JSON.parse(textOf(value)) as {

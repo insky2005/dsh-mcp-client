@@ -42,6 +42,9 @@ type ResourceResult = Awaited<ReturnType<McpResourceProvider['request']>>
 /** Maximum SDK input-required retry rounds for one MCP request. */
 const MAX_INPUT_REQUIRED_ROUNDS = 10
 
+/** A per-request timeout large enough that the plugin's own timer is the only deadline. */
+const SDK_TIMEOUT_DISABLED_MS = 2_147_483_647
+
 /** Optional callbacks supplied by the plugin context. */
 export interface McpConnectionOptions {
   /**
@@ -50,6 +53,13 @@ export interface McpConnectionOptions {
    * `input_required` elicitation requests.
    */
   elicit?: (request: ElicitRequest, signal: AbortSignal, agent: Agent | undefined) => Promise<ElicitResult>
+}
+
+/** One in-flight request: its caller identity and its pausable wall-clock deadline. */
+interface ActiveRequest {
+  agent?: Agent
+  /** Pause the tool-call deadline until the returned function runs. */
+  pauseTimeout(): () => void
 }
 
 /** Build the SDK transport for one resolved server config. */
@@ -87,11 +97,12 @@ export class McpConnection {
   private closing: Promise<void> | undefined
   private closedByUs = false
   /**
-   * Caller agents of in-flight requests. A legacy (2025-era) server can send
-   * `elicitation/create` without a protocol-level link to the originating
-   * request, so an active context is the only attribution available there.
+   * In-flight requests. Legacy (2025-era) servers can send `elicitation/create`
+   * without a protocol-level link to the originating request, so the active
+   * context is the only attribution available there. Their deadlines are
+   * paused while a user answers an elicitation.
    */
-  private readonly activeAgents: Array<Agent | undefined> = []
+  private readonly activeRequests = new Set<ActiveRequest>()
 
   constructor(name: string, config: ServerConfig, options: McpConnectionOptions = {}) {
     this.name = name
@@ -119,8 +130,14 @@ export class McpConnection {
 
     if (options.elicit !== undefined) {
       const elicit = options.elicit
-      this.client.setRequestHandler('elicitation/create', async (request, ctx) =>
-        await elicit(request, ctx.mcpReq.signal, this.activeCallerAgent()))
+      this.client.setRequestHandler('elicitation/create', async (request, ctx) => {
+        const { agent, resume } = this.beginElicitation()
+        try {
+          return await elicit(request, ctx.mcpReq.signal, agent)
+        } finally {
+          resume()
+        }
+      })
     }
 
     this.client.onclose = () => {
@@ -189,41 +206,108 @@ export class McpConnection {
     }
 
     const timeoutMs = this.config.toolCallTimeoutMs
-    const timeoutSignal = AbortSignal.timeout(timeoutMs)
-    const combined = AbortSignal.any([signal, timeoutSignal])
-    const options = { signal: combined, timeout: timeoutMs }
+    const requestAbort = new AbortController()
+    let timedOut = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let startedAt = Date.now()
+    let remaining = timeoutMs
+    let pauseCount = 0
 
-    this.activeAgents.push(agent)
+    const clearTimer = (): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+    }
+    const startTimer = (ms: number): void => {
+      clearTimer()
+      timer = setTimeout(() => {
+        timer = undefined
+        timedOut = true
+        requestAbort.abort(new Error(`mcp-client(${this.name}): ${description} timed out after ${timeoutMs} ms`))
+      }, ms)
+    }
+    startTimer(remaining)
+
+    const active: ActiveRequest = {
+      ...agent === undefined ? {} : { agent },
+      pauseTimeout: () => {
+        if (pauseCount === 0) {
+          clearTimer()
+          remaining -= Date.now() - startedAt
+        }
+        pauseCount += 1
+        let resumed = false
+        return () => {
+          if (resumed) return
+          resumed = true
+          pauseCount -= 1
+          if (pauseCount === 0) {
+            if (remaining <= 0) {
+              timedOut = true
+              requestAbort.abort(new Error(`mcp-client(${this.name}): ${description} timed out after ${timeoutMs} ms`))
+            } else {
+              startedAt = Date.now()
+              startTimer(remaining)
+            }
+          }
+        }
+      },
+    }
+    this.activeRequests.add(active)
+
+    const combined = AbortSignal.any([signal, requestAbort.signal])
+    const options = {
+      signal: combined,
+      // The timer above is the plugin's deadline. Give the SDK a far-away
+      // per-request timeout so its timer cannot count time a user spends
+      // answering an elicitation request.
+      timeout: SDK_TIMEOUT_DISABLED_MS,
+    }
+
     try {
       return await run(options)
     } catch (error) {
       if (signal.aborted) {
         throw new Error(`mcp-client(${this.name}): ${description} was cancelled`, { cause: signal.reason })
       }
-      if (timeoutSignal.aborted) {
+      if (timedOut) {
         throw new Error(`mcp-client(${this.name}): ${description} timed out after ${timeoutMs} ms`, { cause: error })
       }
       throw new Error(`mcp-client(${this.name}): ${description} failed: ${describeError(error)}`, { cause: error })
     } finally {
-      this.activeAgents.pop()
+      clearTimer()
+      this.activeRequests.delete(active)
     }
   }
 
   /**
-   * The single calling agent of the active requests, used for legacy
-   * server-initiated elicitation (which carries no request correlation).
-   * Refuse to guess when concurrent requests belong to different agents.
+   * Prepare for an elicitation request: pause every in-flight deadline while
+   * the user answers, and resolve the single calling agent (legacy requests
+   * have no protocol-level request correlation). Refuse to guess when
+   * concurrent requests belong to different agents.
    */
-  private activeCallerAgent(): Agent | undefined {
+  private beginElicitation(): { agent: Agent | undefined; resume: () => void } {
     const agents = new Map<Agent['id'], Agent>()
-    for (const agent of this.activeAgents) if (agent !== undefined) agents.set(agent.id, agent)
+    for (const request of this.activeRequests) {
+      if (request.agent !== undefined) agents.set(request.agent.id, request.agent)
+    }
     if (agents.size > 1) {
       throw new Error(
         `mcp-client(${this.name}): cannot attribute a legacy elicitation request because requests from `
         + `${agents.size} different agents are in flight`,
       )
     }
-    return agents.values().next().value
+    const resumers = [...this.activeRequests].map(request => request.pauseTimeout())
+    let resumed = false
+    return {
+      agent: agents.values().next().value,
+      resume: () => {
+        if (resumed) return
+        resumed = true
+        for (const resumer of resumers.reverse()) resumer()
+      },
+    }
   }
 
   /**

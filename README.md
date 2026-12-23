@@ -57,7 +57,9 @@ dsh plugin --profile desktop add ./insky2005-dsh-mcp-client-0.4.0.tgz
 | `args` / `env` / `cwd` | 否 | `[]` / `{}` / — | stdio 子进程参数、额外环境变量、工作目录 |
 | `url` | streamable-http 必填 | — | MCP HTTP 端点，必须是 http(s) 绝对地址 |
 | `headers` | 否 | `{}` | 附加到 HTTP 请求的请求头 |
-| `toolCallTimeoutMs` | 否 | `60000` | 单次 `tools/call`、resource 或 prompt 请求超时（毫秒） |
+| `toolCallTimeoutMs` | 否 | `60000` | 单次 MCP 请求等待超时（毫秒）；用户回答 elicitation 的时间不计入 |
+| `elicitationTimeoutMs` | 否 | `300000` | 一次 elicitation 问题批次的**最小**等待预算（毫秒） |
+| `elicitationQuestionTimeoutMs` | 否 | `60000` | 每个 elicitation 问题的预算；总预算 = `max(elicitationTimeoutMs, 问题数 × 该值)` |
 
 未知字段会报配置校验错误。stdio 子进程的环境不是整个 `process.env`，而是 `@deepseek-ai/dsh-subprocess` 的 `scrubbedParentEnv()` 再合并用户配置的 `env`。
 
@@ -140,8 +142,10 @@ MCP server 可以在 tool call、resource 请求或 prompt 请求期间请求用
 - 在 client capabilities 中声明 `elicitation: { form: {} }`（不声明 URL mode）。
 - 处理 2026-07-28 的 `resultType: 'input_required'` 响应中的 `elicitation/create` form 请求；SDK 的 `inputRequired` 驱动会收集 `inputResponses` 并重试原请求。
 - 处理 legacy 2025 server 发来的 `elicitation/create` 请求。
-- 最多进行 **10** 轮 input-required 重试；超过后失败。整个流程共享 `toolCallTimeoutMs` 超时和调用方的取消信号。
-- 通过 `ctx.userQuestions.ask(...)` 展示问题，并使用调用方的 agent 和 signal。
+- 最多进行 **10** 轮 input-required 重试；超过后失败。
+- `toolCallTimeoutMs` 是 MCP 请求等待超时；等待用户回答时**暂停**计时，回答后继续剩余时间。
+- 每次 `userQuestions.ask` 的等待超时为 `max(elicitationTimeoutMs, 问题数 × elicitationQuestionTimeoutMs)`，取整到平台 timer 上限；超时会使该次 elicitation 失败。
+- 通过 `ctx.userQuestions.ask(...)` 展示问题，并使用调用方的 agent 和 signal；调用方取消信号始终有效。
 
 `requestedSchema` 的字段映射：
 
@@ -184,7 +188,7 @@ authx-mcp: conflict — serverName "authx-mcp" 已被内置 MCP manager 使用�
 
 - 工具、`/mcp-status`、`/mcp-prompt` 和 resource provider 的 disposer 都由 `ctx.effect` 管理；插件卸载/重载时先注销 resource provider、工具与命令，再 `client.close()`，stdio 子进程随 transport 关闭。
 - 某一台 server 连接失败不会让整个插件失败，也不会影响其他 server；失败原因进入 `/mcp-status`。
-- 每次工具调用、resource 请求或 prompt 请求都把 `execution.signal` 和 `AbortSignal.timeout(toolCallTimeoutMs)` 合成一个 signal 传给 SDK；超时和取消都会稳定地 reject，错误里带有 server 名和请求对象名。MRTR 的整个多轮流程共享这个 timeout 预算。
+- 每次工具调用、resource 请求或 prompt 请求都用插件自己的可暂停计时器实现 `toolCallTimeoutMs`；取消信号始终合并进 SDK 请求。等待用户回答 elicitation 时暂停这个计时器，改用 `userQuestions` 的动态等待预算，回答后恢复剩余时间。超时和取消都会稳定地 reject，错误里带有 server 名和请求对象名。
 - 客户端握手显式使用 `versionNegotiation: { mode: 'auto' }`，同时支持 `2026-07-28` 和 `2025-11-25` 协议。v0.4 在 `userQuestions` 服务存在时声明 `elicitation: { form: {} }`；否则 capabilities 仍是 `{}`。
 
 ## 开发

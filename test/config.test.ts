@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { Config, DEFAULT_TOOL_CALL_TIMEOUT_MS } from '../src/config.js'
+import {
+  Config,
+  DEFAULT_ELICITATION_QUESTION_TIMEOUT_MS,
+  DEFAULT_ELICITATION_TIMEOUT_MS,
+  DEFAULT_TOOL_CALL_TIMEOUT_MS,
+} from '../src/config.js'
 
 function validate(input: unknown): { value?: unknown; messages?: string[] } {
   const result = (Config as unknown as {
@@ -30,6 +35,8 @@ describe('Config schema', () => {
       args: [],
       env: {},
       toolCallTimeoutMs: DEFAULT_TOOL_CALL_TIMEOUT_MS,
+      elicitationTimeoutMs: DEFAULT_ELICITATION_TIMEOUT_MS,
+      elicitationQuestionTimeoutMs: DEFAULT_ELICITATION_QUESTION_TIMEOUT_MS,
     })
   })
 
@@ -42,6 +49,8 @@ describe('Config schema', () => {
       url: 'http://127.0.0.1:3333/mcp',
       headers: {},
       toolCallTimeoutMs: DEFAULT_TOOL_CALL_TIMEOUT_MS,
+      elicitationTimeoutMs: DEFAULT_ELICITATION_TIMEOUT_MS,
+      elicitationQuestionTimeoutMs: DEFAULT_ELICITATION_QUESTION_TIMEOUT_MS,
     })
   })
 
@@ -55,12 +64,16 @@ describe('Config schema', () => {
           env: { KEY: 'value' },
           cwd: '/tmp',
           toolCallTimeoutMs: 5000,
+          elicitationTimeoutMs: 7000,
+          elicitationQuestionTimeoutMs: 900,
         },
         remote: {
           transport: 'streamable-http',
           url: 'https://example.test/mcp',
           headers: { 'X-Test': '1' },
           toolCallTimeoutMs: 1234,
+          elicitationTimeoutMs: 8000,
+          elicitationQuestionTimeoutMs: 1000,
         },
       },
     }) as { value: { servers: Record<string, Record<string, unknown>> } }
@@ -68,8 +81,12 @@ describe('Config schema', () => {
     expect(result.value.servers.demo.env).toEqual({ KEY: 'value' })
     expect(result.value.servers.demo.cwd).toBe('/tmp')
     expect(result.value.servers.demo.toolCallTimeoutMs).toBe(5000)
+    expect(result.value.servers.demo.elicitationTimeoutMs).toBe(7000)
+    expect(result.value.servers.demo.elicitationQuestionTimeoutMs).toBe(900)
     expect(result.value.servers.remote.headers).toEqual({ 'X-Test': '1' })
     expect(result.value.servers.remote.toolCallTimeoutMs).toBe(1234)
+    expect(result.value.servers.remote.elicitationTimeoutMs).toBe(8000)
+    expect(result.value.servers.remote.elicitationQuestionTimeoutMs).toBe(1000)
   })
 
   it.each(['', 'has space', 'a'.repeat(33), 'dot.name', '中文'])(
@@ -118,4 +135,13 @@ describe('Config schema', () => {
       servers: { x: { transport: 'stdio', command: 'node', toolCallTimeoutMs } },
     }).some(message => message.includes('positive integer'))).toBe(true)
   })
+
+  it.each(['elicitationTimeoutMs', 'elicitationQuestionTimeoutMs'] as const)(
+    'rejects invalid %s',
+    (field) => {
+      expect(messages({
+        servers: { x: { transport: 'stdio', command: 'node', [field]: 0 } },
+      }).some(message => message.includes(field))).toBe(true)
+    },
+  )
 })

@@ -19,6 +19,7 @@ import type {
   AskUserQuestionItem,
   AskUserQuestionOption,
 } from '@deepseek-ai/dsh-user-questions'
+import { DEFAULT_ELICITATION_QUESTION_TIMEOUT_MS, DEFAULT_ELICITATION_TIMEOUT_MS } from './config.js'
 
 /** The slice of DSH's user-questions service this module needs. */
 export interface ElicitationQuestioner {
@@ -26,7 +27,35 @@ export interface ElicitationQuestioner {
     questions: AskUserQuestionItem[]
     agent?: Agent
     signal: AbortSignal
+    timeoutMs?: number
   }): Promise<AskUserQuestionAnswer>
+}
+
+/** Timeout policy for one elicitation question batch. */
+export interface ElicitationTimeouts {
+  /** Lower bound for the whole question batch. */
+  minimumMs: number
+  /** Per-question allowance; the batch budget grows with question count. */
+  perQuestionMs: number
+}
+
+const DEFAULT_ELICITATION_TIMEOUTS: ElicitationTimeouts = {
+  minimumMs: DEFAULT_ELICITATION_TIMEOUT_MS,
+  perQuestionMs: DEFAULT_ELICITATION_QUESTION_TIMEOUT_MS,
+}
+
+/** Platform maximum for a single timer; Node clamps larger values to 1 ms. */
+const MAX_TIMER_DELAY_MS = 2_147_483_647
+
+/**
+ * Elicitation budget: `max(minimumMs, questionCount * perQuestionMs)`.
+ * Clamped to the platform timer ceiling.
+ */
+export function elicitationTimeoutFor(questionCount: number, timeouts: ElicitationTimeouts): number {
+  return Math.min(
+    Math.max(timeouts.minimumMs, questionCount * timeouts.perQuestionMs),
+    MAX_TIMER_DELAY_MS,
+  )
 }
 
 interface SchemaProperty {
@@ -240,6 +269,7 @@ async function askEmptySchema(
   questioner: ElicitationQuestioner,
   signal: AbortSignal,
   agent: Agent | undefined,
+  timeoutMs: number,
 ): Promise<ElicitResult> {
   const id = 'mcp-elicitation-confirm'
   const answer = await questioner.ask({
@@ -250,6 +280,7 @@ async function askEmptySchema(
     }],
     ...agent === undefined ? {} : { agent },
     signal,
+    timeoutMs,
   })
   const chosen = answer.answers.find(item => item.id === id)
   return chosen?.selected.includes('Accept') === true
@@ -268,6 +299,7 @@ export async function answerElicitation(
   signal: AbortSignal,
   questioner: ElicitationQuestioner,
   agent?: Agent,
+  timeouts: ElicitationTimeouts = DEFAULT_ELICITATION_TIMEOUTS,
 ): Promise<ElicitResult> {
   const params = request.params
   if (params.mode === 'url') {
@@ -285,12 +317,17 @@ export async function answerElicitation(
   const plans = Object.entries(properties).map(([key, property]) =>
     buildPlan(key, property, required.has(key), params.message))
 
-  if (plans.length === 0) return await askEmptySchema(params.message, questioner, signal, agent)
+  if (plans.length === 0) {
+    return await askEmptySchema(
+      params.message, questioner, signal, agent, elicitationTimeoutFor(1, timeouts),
+    )
+  }
 
   const answer = await questioner.ask({
     questions: plans.map(plan => plan.question),
     ...agent === undefined ? {} : { agent },
     signal,
+    timeoutMs: elicitationTimeoutFor(plans.length, timeouts),
   })
   const byId = new Map(answer.answers.map(item => [item.id, item]))
 

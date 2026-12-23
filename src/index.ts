@@ -13,7 +13,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { Config } from './config.js'
 import { McpConnection, type McpConnectionOptions } from './connection.js'
-import { answerElicitation, type ElicitationQuestioner } from './elicitation.js'
+import { answerElicitation, type ElicitationQuestioner, type ElicitationTimeouts } from './elicitation.js'
 import { describeError } from './errors.js'
 import {
   builtInConflictMessage,
@@ -121,9 +121,6 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
 
   const builtInNames = readBuiltInServerNames(ctx)
   const userQuestions = ctx.get('userQuestions') as ElicitationQuestioner | undefined
-  const elicit: McpConnectionOptions['elicit'] = userQuestions === undefined
-    ? undefined
-    : (request, signal, agent) => answerElicitation(request, signal, userQuestions, agent)
 
   await Promise.all(serverNames.map(async (serverName): Promise<void> => {
     const record = records.get(serverName)!
@@ -136,6 +133,14 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       return
     }
 
+    const elicitationTimeouts: ElicitationTimeouts = {
+      minimumMs: serverConfig.elicitationTimeoutMs,
+      perQuestionMs: serverConfig.elicitationQuestionTimeoutMs,
+    }
+    const elicit: McpConnectionOptions['elicit'] = userQuestions === undefined
+      ? undefined
+      : (request, signal, agent) =>
+          answerElicitation(request, signal, userQuestions, agent, elicitationTimeouts)
     const connection = new McpConnection(serverName, serverConfig, elicit === undefined ? {} : { elicit })
     record.connection = connection
     cleanups.push(() => connection.dispose())

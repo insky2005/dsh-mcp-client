@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { apply, publicToolName } from '../src/index.js'
 import { Config as ConfigSchema, type Config as ConfigShape, type ServerConfig } from '../src/config.js'
 import { McpConnection } from '../src/connection.js'
-import { answerElicitation } from '../src/elicitation.js'
+import { answerElicitation, elicitationTimeoutFor } from '../src/elicitation.js'
 import {
   FAKE_PROMPT_NAMES,
   FAKE_RESOURCE_TEMPLATE,
@@ -666,6 +666,7 @@ describe('elicitation', () => {
 
       const request = questions.requests[0]!
       expect(request.agent).toBe(TEST_AGENT)
+      expect((request as { timeoutMs?: number }).timeoutMs).toBe(360_000)
       expect(request.signal).toBeInstanceOf(AbortSignal)
       expect(request.questions.map(question => question.id)).toEqual([
         'name', 'count', 'color', 'approved', 'tags', 'comment',
@@ -790,6 +791,41 @@ describe('elicitation', () => {
     }
   }, 30_000)
 
+  it('uses max(minimum, questionCount * perQuestion) for the elicitation budget', () => {
+    expect(elicitationTimeoutFor(1, { minimumMs: 300_000, perQuestionMs: 60_000 })).toBe(300_000)
+    expect(elicitationTimeoutFor(5, { minimumMs: 300_000, perQuestionMs: 60_000 })).toBe(300_000)
+    expect(elicitationTimeoutFor(6, { minimumMs: 300_000, perQuestionMs: 60_000 })).toBe(360_000)
+    expect(elicitationTimeoutFor(2, { minimumMs: 100, perQuestionMs: 150 })).toBe(300)
+  })
+
+  it('pauses the tool deadline while the user is answering an elicitation', async () => {
+    const questions = createUserQuestionsService(async () => {
+      await new Promise(resolve => setTimeout(resolve, 220))
+      return elicitFormAnswers()
+    })
+    const h = createTestContext({ userQuestions: questions.service, agent: TEST_AGENT })
+    await apply(h.ctx, resolveConfig({
+      demo: stdioConfig('modern', {
+        toolCallTimeoutMs: 80,
+        elicitationTimeoutMs: 1000,
+        elicitationQuestionTimeoutMs: 10,
+      }),
+    }))
+    try {
+      const value = await h.invoke('mcp__demo__elicit_form')
+      const parsed = JSON.parse(textOf(value)) as {
+        view: { action: string; content: Record<string, unknown> }
+      }
+      expect(parsed.view.action).toBe('accept')
+      expect(parsed.view.content).toEqual({
+        name: 'Ada', count: 3, color: 'blue', approved: true, tags: ['b', 'c'], comment: 'looks good',
+      })
+      expect((questions.requests[0] as { timeoutMs?: number }).timeoutMs).toBe(1000)
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
   it('declines URL-mode elicitation without asking the user or claiming URL support', async () => {
     let asked = false
     const result = await answerElicitation(
@@ -809,39 +845,58 @@ describe('elicitation', () => {
     expect(asked).toBe(false)
   })
 
-  it('times out and cancels an elicitation that is waiting for a user answer', async () => {
-    const waitForAbort = (request: AskUserQuestionRequest): Promise<AskUserQuestionAnswer> =>
+  it('applies the dynamic elicitation timeout while waiting for a user answer', async () => {
+    const waitForTimeoutOrAbort = (request: AskUserQuestionRequest): Promise<AskUserQuestionAnswer> =>
       new Promise((_resolve, reject) => {
         const signal = request.signal
+        const timeoutMs = (request as { timeoutMs?: number }).timeoutMs
+        let timer: ReturnType<typeof setTimeout> | undefined
+        if (timeoutMs !== undefined) {
+          timer = setTimeout(() => reject(new Error('test: user question timed out')), timeoutMs)
+        }
         if (signal === undefined) {
           reject(new Error('test: question request has no signal'))
           return
         }
         if (signal.aborted) {
+          if (timer !== undefined) clearTimeout(timer)
           reject(new Error('test: question request was already aborted'))
           return
         }
-        signal.addEventListener('abort', () => reject(new Error('test: question aborted')), { once: true })
+        signal.addEventListener('abort', () => {
+          if (timer !== undefined) clearTimeout(timer)
+          reject(new Error('test: question aborted'))
+        }, { once: true })
       })
 
-    const timeoutQuestions = createUserQuestionsService(waitForAbort)
-    const timedOut = createTestContext({ userQuestions: timeoutQuestions.service, agent: TEST_AGENT })
-    await apply(timedOut.ctx, resolveConfig({ demo: stdioConfig('modern', { toolCallTimeoutMs: 150 }) }))
+    const questions = createUserQuestionsService(waitForTimeoutOrAbort)
+    const timedOut = createTestContext({ userQuestions: questions.service, agent: TEST_AGENT })
+    await apply(timedOut.ctx, resolveConfig({
+      demo: stdioConfig('modern', {
+        toolCallTimeoutMs: 100,
+        elicitationTimeoutMs: 120,
+        elicitationQuestionTimeoutMs: 30,
+      }),
+    }))
     try {
       const start = Date.now()
       const error = await timedOut.invoke('mcp__demo__elicit_form').then(
-        () => { throw new Error('expected timeout to reject') },
+        () => { throw new Error('expected the elicitation budget to reject') },
         (reason: unknown) => reason as Error,
       )
-      expect(error.message).toContain('timed out after 150 ms')
+      expect(error.message).toContain('timed out')
+      // Six questions × 30 ms beats the 120 ms minimum (180 ms), and the
+      // 100 ms tool deadline was paused for the whole wait.
+      expect((questions.requests[0] as { timeoutMs?: number }).timeoutMs).toBe(180)
+      expect(Date.now() - start).toBeGreaterThanOrEqual(150)
       expect(Date.now() - start).toBeLessThan(2000)
-      expect(timeoutQuestions.requests).toHaveLength(1)
+      expect(questions.requests).toHaveLength(1)
       expect(textOf(await timedOut.invoke('mcp__demo__echo', { text: 'after-timeout' }))).toBe('echo:after-timeout')
     } finally {
       await timedOut.dispose()
     }
 
-    const cancelQuestions = createUserQuestionsService(waitForAbort)
+    const cancelQuestions = createUserQuestionsService(waitForTimeoutOrAbort)
     const cancelled = createTestContext({ userQuestions: cancelQuestions.service, agent: TEST_AGENT })
     await apply(cancelled.ctx, resolveConfig({ demo: stdioConfig('modern') }))
     try {

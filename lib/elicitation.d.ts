@@ -20,12 +20,25 @@ export interface ElicitationQuestioner {
         questions: AskUserQuestionItem[];
         agent?: Agent;
         signal: AbortSignal;
+        timeoutMs?: number;
     }): Promise<AskUserQuestionAnswer>;
 }
+/** Timeout policy for one elicitation question batch. */
+export interface ElicitationTimeouts {
+    /** Lower bound for the whole question batch. */
+    minimumMs: number;
+    /** Per-question allowance; the batch budget grows with question count. */
+    perQuestionMs: number;
+}
+/**
+ * Elicitation budget: `max(minimumMs, questionCount * perQuestionMs)`.
+ * Clamped to the platform timer ceiling.
+ */
+export declare function elicitationTimeoutFor(questionCount: number, timeouts: ElicitationTimeouts): number;
 /**
  * Convert one MCP elicitation request into a userQuestions flow and back into
  * an MCP ElicitResult. Throws when the answer cannot be converted (for
  * example a non-numeric answer to an integer field) or the question is
  * aborted; both fail the original MCP request.
  */
-export declare function answerElicitation(request: ElicitRequest, signal: AbortSignal, questioner: ElicitationQuestioner, agent?: Agent): Promise<ElicitResult>;
+export declare function answerElicitation(request: ElicitRequest, signal: AbortSignal, questioner: ElicitationQuestioner, agent?: Agent, timeouts?: ElicitationTimeouts): Promise<ElicitResult>;

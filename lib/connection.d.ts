@@ -49,11 +49,12 @@ export declare class McpConnection {
     private closing;
     private closedByUs;
     /**
-     * Caller agents of in-flight requests. A legacy (2025-era) server can send
-     * `elicitation/create` without a protocol-level link to the originating
-     * request, so an active context is the only attribution available there.
+     * In-flight requests. Legacy (2025-era) servers can send `elicitation/create`
+     * without a protocol-level link to the originating request, so the active
+     * context is the only attribution available there. Their deadlines are
+     * paused while a user answers an elicitation.
      */
-    private readonly activeAgents;
+    private readonly activeRequests;
     constructor(name: string, config: ServerConfig, options?: McpConnectionOptions);
     /** Latest connection state, read by `/mcp-status`. */
     get status(): ServerState;
@@ -70,11 +71,12 @@ export declare class McpConnection {
      */
     private runRequest;
     /**
-     * The single calling agent of the active requests, used for legacy
-     * server-initiated elicitation (which carries no request correlation).
-     * Refuse to guess when concurrent requests belong to different agents.
+     * Prepare for an elicitation request: pause every in-flight deadline while
+     * the user answers, and resolve the single calling agent (legacy requests
+     * have no protocol-level request correlation). Refuse to guess when
+     * concurrent requests belong to different agents.
      */
-    private activeCallerAgent;
+    private beginElicitation;
     /**
      * Forward one `tools/call`, combining the caller's cancellation with a
      * per-call timeout. Errors always name the server and upstream tool.

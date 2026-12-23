@@ -5,6 +5,8 @@ import { apply, publicToolName } from '../src/index.js'
 import { Config as ConfigSchema, type Config as ConfigShape, type ServerConfig } from '../src/config.js'
 import { McpConnection } from '../src/connection.js'
 import { answerElicitation, elicitationTimeoutFor } from '../src/elicitation.js'
+import type { TaskRecord } from '../src/task-store.js'
+import { InMemoryTaskStore } from '@modelcontextprotocol/server/ext/tasks'
 import type { UrlConsentRoute, UrlConsentWebServer } from '../src/url-consent.js'
 import {
   FAKE_PROMPT_NAMES,
@@ -77,6 +79,58 @@ async function waitUntil(check: () => boolean, timeoutMs: number): Promise<void>
     await new Promise(resolve => setTimeout(resolve, 25))
   }
   throw new Error('condition did not become true in time')
+}
+
+async function commandText(harness: TestContext, name: string, rawInput = ''): Promise<string> {
+  const definition = harness.commands.get(name)
+  if (definition === undefined) throw new Error(`/${name} is not registered`)
+  const result = await definition.handler({ rawInput } as never)
+  if (result.kind !== 'success') throw new Error(`/${name} failed: ${result.text}`)
+  return result.text ?? ''
+}
+
+/** Small storageDomain substitute: one durable string->record table shared across harnesses. */
+function createMemoryTaskStorage(): {
+  storageDomain: { open(spec: unknown): Promise<unknown> }
+  records: () => TaskRecord[]
+} {
+  const tasks = new Map<string, TaskRecord>()
+  const table = {
+    get: (key: string) => tasks.get(key),
+    entries: () => tasks.entries(),
+    keys: () => tasks.keys(),
+    get size() { return tasks.size },
+    put: async (key: string, value: TaskRecord) => { tasks.set(key, value) },
+    delete: async (key: string) => tasks.delete(key),
+    update: async () => { throw new Error('not used by the task store') },
+  }
+  return {
+    storageDomain: {
+      async open(_spec: unknown) {
+        return {
+          name: 'dsh_mcp_client_tasks',
+          table: (_name: string) => table,
+          close: async () => undefined,
+        }
+      },
+    },
+    records: () => [...tasks.values()],
+  }
+}
+
+function createMemoryTaskRecordStore(): {
+  store: { get(key: string): TaskRecord | undefined; list(): TaskRecord[]; set(record: TaskRecord): Promise<void> }
+  records: () => TaskRecord[]
+} {
+  const records = new Map<string, TaskRecord>()
+  return {
+    store: {
+      get: key => records.get(key),
+      list: () => [...records.values()],
+      set: async record => { records.set(record.key, record) },
+    },
+    records: () => [...records.values()],
+  }
 }
 
 function createUserQuestionsService(
@@ -1294,6 +1348,94 @@ describe('tasks extension', () => {
 })
 
 
+
+
+describe('taskId persistence and restart recovery', () => {
+  it('persists a taskId and resumes its HTTP task after the harness restarts', async () => {
+    const sharedTasks = new InMemoryTaskStore()
+    const server = await startFakeHttpServer('modern', { tasks: true, taskStore: sharedTasks })
+    const disk = createMemoryTaskStorage()
+    try {
+      const first = createTestContext({ storageDomain: disk.storageDomain })
+      await apply(first.ctx, resolveConfig({ demo: httpConfig(server.url) }))
+      const running = first.invoke('mcp__demo__task_slow')
+      void running.catch(() => undefined)
+      await waitUntil(() => disk.records().some(record => record.status === 'working'), 5_000)
+      const taskId = disk.records().find(record => record.status === 'working')!.taskId
+      expect(taskId.length).toBeGreaterThan(0)
+
+      await first.dispose()
+
+      const second = createTestContext({ storageDomain: disk.storageDomain })
+      await apply(second.ctx, resolveConfig({ demo: httpConfig(server.url) }))
+      try {
+        await waitUntil(() => disk.records().some(record => record.taskId === taskId && record.status === 'completed'), 5_000)
+        expect(await commandText(second, 'mcp-tasks')).toContain('slow-complete')
+      } finally {
+        await second.dispose()
+      }
+    } finally {
+      await server.close()
+    }
+  }, 30_000)
+})
+
+
+describe('task notifications', () => {
+  it('opens a taskIds subscription and wakes polling on notifications/tasks without waiting for the poll interval', async () => {
+    const sharedTasks = new InMemoryTaskStore()
+    const server = await startFakeHttpServer('modern', {
+      tasks: true,
+      taskStore: sharedTasks,
+      taskPollIntervalMs: 60_000,
+    })
+    const memory = createMemoryTaskRecordStore()
+    const connection = new McpConnection(
+      'demo',
+      resolveConfig({ demo: httpConfig(server.url) }).servers.demo as ServerConfig,
+      { taskStore: memory.store },
+    )
+    const controller = new AbortController()
+    try {
+      await connection.connect()
+      const client = (connection as unknown as {
+        client: {
+          listen(filter: unknown, options?: unknown): Promise<unknown>
+          _onnotification(notification: unknown, extra?: unknown): void
+        }
+      }).client
+      let listenedFilter: { taskIds?: string[] } | undefined
+      const originalListen = client.listen.bind(client)
+      client.listen = async (filter, options) => {
+        listenedFilter = filter as { taskIds?: string[] }
+        return await originalListen(filter, options)
+      }
+
+      const running = connection.callTool('task_slow', {}, controller.signal)
+      await waitUntil(() => memory.records().some(record => record.status === 'working'), 5_000)
+      const taskId = memory.records()[0]!.taskId
+      await waitUntil(() => listenedFilter !== undefined, 2_000)
+      expect(listenedFilter?.taskIds).toContain(taskId)
+
+      // The server finishes after 1s, but its poll interval is 60s. Only the
+      // notification should wake the loop before that interval.
+      await new Promise(resolve => setTimeout(resolve, 1_100))
+      expect(memory.records()[0]!.status).toBe('working')
+      client._onnotification({
+        jsonrpc: '2.0',
+        method: 'notifications/tasks',
+        params: { taskId, status: 'completed' },
+      })
+      await waitUntil(() => memory.records()[0]?.status === 'completed', 3_000)
+      expect(textOf(await running)).toContain('slow-complete')
+    } finally {
+      controller.abort()
+      await connection.dispose()
+      await server.close()
+    }
+  }, 30_000)
+})
+
 describe('tasks extension cancellation and failure', () => {
   it('fails the tool call when a task settles failed', async () => {
     const config = stdioConfig('modern')
@@ -1335,6 +1477,44 @@ describe('tasks extension cancellation and failure', () => {
   }, 30_000)
 })
 
+
+describe('legacy 2025 task notifications', () => {
+  it('wakes polling on notifications/tasks/status and stores the final result', async () => {
+    const memory = createMemoryTaskRecordStore()
+    const config = resolveConfig({
+      demo: {
+        transport: 'stdio',
+        command: process.execPath,
+        args: [LEGACY_TASK_SERVER],
+        env: { LEGACY_TASK_POLL_INTERVAL_MS: '60000' },
+        toolCallTimeoutMs: 10_000,
+      },
+    }).servers.demo as ServerConfig
+    const connection = new McpConnection('demo', config, { taskStore: memory.store })
+    const controller = new AbortController()
+    try {
+      await connection.connect()
+      const client = (connection as unknown as {
+        client: { _onnotification(notification: unknown, extra?: unknown): void }
+      }).client
+      const running = connection.callTool('legacy_task_echo', {}, controller.signal, undefined, 'required')
+      await waitUntil(() => memory.records().some(record => record.status === 'working'), 5_000)
+      const taskId = memory.records()[0]!.taskId
+      await new Promise(resolve => setTimeout(resolve, 100))
+      expect(memory.records()[0]!.status).toBe('working')
+      client._onnotification({
+        jsonrpc: '2.0',
+        method: 'notifications/tasks/status',
+        params: { taskId, status: 'completed' },
+      })
+      await waitUntil(() => memory.records()[0]?.status === 'completed', 3_000)
+      expect(textOf(await running)).toContain('legacy-task-complete')
+    } finally {
+      controller.abort()
+      await connection.dispose()
+    }
+  }, 30_000)
+})
 
 describe('legacy 2025 tasks', () => {
   function legacyTaskConfig(extra: Record<string, unknown> = {}): Record<string, unknown> {

@@ -27,6 +27,8 @@ export interface TestContextOptions {
   agent?: unknown
   /** Optional fake DSH web server that can receive the URL consent route. */
   webServer?: UrlConsentWebServer | undefined
+  /** Optional fake durable storage-domain facility for task record persistence. */
+  storageDomain?: unknown
 }
 
 export interface TestContext {
@@ -100,6 +102,7 @@ export function createTestContext(options: TestContextOptions = {}): TestContext
       if (name === 'mcpResources') return resourceService
       if (name === 'userQuestions') return options.userQuestions
       if (name === 'webServer') return options.webServer
+      if (name === 'storageDomain') return options.storageDomain
       return undefined
     },
   } as unknown as Context

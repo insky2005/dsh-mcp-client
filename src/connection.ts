@@ -48,6 +48,8 @@ import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
 import type { ServerConfig } from './config.js'
 import { describeError } from './errors.js'
 import { LegacyCallToolResponseSchema, LegacyTaskResultSchema, LegacyTaskSchema, type LegacyTask } from './legacy-tasks.js'
+import { taskRecordKey, type TaskRecord, type TaskRecordStore } from './task-store.js'
+import { z } from 'zod'
 import type { ServerState } from './status.js'
 import { CLIENT_NAME, CLIENT_VERSION } from './version.js'
 
@@ -56,27 +58,11 @@ type ResourceResult = Awaited<ReturnType<McpResourceProvider['request']>>
 /** Maximum SDK input-required retry rounds for one MCP request. */
 const MAX_INPUT_REQUIRED_ROUNDS = 10
 
-/** Delay a polling loop without swallowing the caller's abort reason. */
-function waitForSignal(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) {
-      reject(signal.reason)
-      return
-    }
-    const timer = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort)
-      resolve()
-    }, ms)
-    const onAbort = (): void => {
-      clearTimeout(timer)
-      reject(signal.reason)
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-  })
-}
-
 /** A per-request timeout large enough that the plugin's own timer is the only deadline. */
 const SDK_TIMEOUT_DISABLED_MS = 2_147_483_647
+
+/** Custom notification schemas for both Tasks vocabularies: only taskId is needed to wake polling. */
+const TaskNotificationParamsSchema = z.object({ taskId: z.string() }).passthrough()
 
 /** Optional callbacks supplied by the plugin context. */
 export interface McpConnectionOptions {
@@ -97,6 +83,10 @@ export interface McpConnectionOptions {
    * listChanged capabilities) and registers the legacy notification handlers.
    */
   listChanged?: ClientOptions['listChanged']
+  /** Durable task records; when omitted, task progress is only kept in memory. */
+  taskStore?: TaskRecordStore
+  /** Non-fatal diagnostics (for example a failed task-record write). */
+  onWarning?: (message: string) => void
 }
 
 /** Per-top-level-request elicitation state. */
@@ -163,11 +153,17 @@ export class McpConnection {
   private readonly elicitationCompletionWaiters = new Map<string, Set<() => void>>()
   private readonly elicit?: NonNullable<McpConnectionOptions['elicit']>
   private readonly tasks: TasksClientExtension
+  private readonly taskStore?: TaskRecordStore
+  private readonly onWarning?: (message: string) => void
+  private readonly taskNotificationVersions = new Map<string, number>()
+  private readonly taskNotificationWaiters = new Map<string, Set<() => void>>()
 
   constructor(name: string, config: ServerConfig, options: McpConnectionOptions = {}) {
     this.name = name
     this.config = config
     this.elicit = options.elicit
+    this.taskStore = options.taskStore
+    this.onWarning = options.onWarning
     this.tasks = new TasksClientExtension()
     this.client = new Client(
       { name: CLIENT_NAME, version: CLIENT_VERSION },
@@ -196,6 +192,16 @@ export class McpConnection {
     this.resources = {
       request: (request, exec) => this.requestResource(request, exec.signal, exec.agent),
     }
+
+    // 2026 Tasks extension pushes `notifications/tasks`; 2025-11-25 pushes the
+    // optional `notifications/tasks/status`. Both are only wakeups: the next
+    // tasks/get still provides the validated snapshot (and final result).
+    this.client.setNotificationHandler('notifications/tasks', { params: TaskNotificationParamsSchema }, (params) => {
+      this.noteTaskNotification(params.taskId)
+    })
+    this.client.setNotificationHandler('notifications/tasks/status', { params: TaskNotificationParamsSchema }, (params) => {
+      this.noteTaskNotification(params.taskId)
+    })
 
     if (options.elicit !== undefined) {
       const elicit = options.elicit
@@ -464,7 +470,8 @@ export class McpConnection {
       }
       const outcome = await this.tasks.callTool({ name: rawName, arguments: args }, options)
       if (outcome.kind === 'result') return outcome.result
-      return await this.followTask(outcome.task.taskId, agent, options.signal)
+      await this.persistTaskState(outcome.task.taskId, rawName, outcome.task.status)
+      return await this.followTask(outcome.task.taskId, rawName, agent, options.signal)
     })
   }
 
@@ -492,14 +499,17 @@ export class McpConnection {
     )
     const task = (response as { task?: LegacyTask }).task
     if (task === undefined) return response as unknown as CallToolResult
-    return await this.followLegacyTask(task, signal, requestOptions)
+    await this.persistTaskState(task.taskId, rawName, task.status)
+    return await this.followLegacyTask(task, rawName, signal, requestOptions)
   }
 
   /** Poll tasks/get for a 2025 task; tasks/result delivers input requests and the final result. */
   private async followLegacyTask(
     initialTask: LegacyTask,
+    toolName: string,
     signal: AbortSignal,
     requestOptions: { signal: AbortSignal; timeout: number },
+    cancelOnError = true,
   ): Promise<CallToolResult> {
     const taskId = initialTask.taskId
     let task = initialTask
@@ -507,16 +517,20 @@ export class McpConnection {
       while (true) {
         if (task.status === 'input_required' || task.status === 'completed'
           || task.status === 'failed' || task.status === 'cancelled') {
+          await this.persistTaskState(taskId, toolName, task.status)
           // tasks/result blocks until terminal and, while waiting on an
           // input_required task, lets the server send its elicitation requests.
-          return await this.client.request(
+          const result = await this.client.request(
             { method: 'tasks/result', params: { taskId } },
             LegacyTaskResultSchema,
             requestOptions,
           ) as unknown as CallToolResult
+          await this.persistTaskState(taskId, toolName, 'completed', { result })
+          return result
         }
-        const delayMs = Math.max(0, task.pollInterval ?? 1_000)
-        await waitForSignal(delayMs, signal)
+        await this.persistTaskState(taskId, toolName, task.status)
+        const seen = this.taskNotificationVersions.get(taskId) ?? 0
+        await this.waitForTaskChange(taskId, Math.max(0, task.pollInterval ?? 1_000), signal, seen)
         task = await this.client.request(
           { method: 'tasks/get', params: { taskId } },
           LegacyTaskSchema,
@@ -524,7 +538,7 @@ export class McpConnection {
         )
       }
     } catch (error) {
-      this.cancelLegacyTask(taskId)
+      if (cancelOnError) this.cancelLegacyTask(taskId)
       throw error
     }
   }
@@ -584,6 +598,151 @@ export class McpConnection {
     for (const key of Object.keys(responses)) answered.add(key)
   }
 
+  /** Persist the latest observed state for a task, retaining its original creation time. */
+  private async persistTaskState(
+    taskId: string,
+    toolName: string,
+    status: TaskRecord['status'],
+    detail: { result?: unknown; error?: string } = {},
+  ): Promise<void> {
+    const store = this.taskStore
+    if (store === undefined) return
+    const key = taskRecordKey(this.name, taskId)
+    const existing = store.get(key)
+    const now = new Date().toISOString()
+    const record: TaskRecord = {
+      key,
+      serverName: this.name,
+      taskId,
+      era: existing?.era ?? (this.client.getProtocolEra() === 'legacy' ? 'legacy' : 'modern'),
+      toolName: existing?.toolName ?? toolName,
+      status,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    }
+    const result = detail.result ?? existing?.result
+    if (result !== undefined) record.result = result
+    const error = detail.error ?? existing?.error
+    if (error !== undefined) record.error = error
+    try {
+      await store.set(record)
+    } catch (error) {
+      this.onWarning?.(`mcp-client(${this.name}): could not persist task ${taskId}: ${describeError(error)}`)
+    }
+  }
+
+  /** Bump the task's notification version and wake any poll loop sleeping on it. */
+  private noteTaskNotification(taskId: string): void {
+    this.taskNotificationVersions.set(taskId, (this.taskNotificationVersions.get(taskId) ?? 0) + 1)
+    const waiters = this.taskNotificationWaiters.get(taskId)
+    if (waiters === undefined) return
+    this.taskNotificationWaiters.delete(taskId)
+    for (const wake of [...waiters]) wake()
+  }
+
+  /** Sleep for at most `ms`, but wake early when a task notification arrives. */
+  private waitForTaskChange(taskId: string, ms: number, signal: AbortSignal, seenVersion: number): Promise<void> {
+    if (signal.aborted) return Promise.reject(signal.reason)
+    if ((this.taskNotificationVersions.get(taskId) ?? 0) !== seenVersion) return Promise.resolve()
+    return new Promise((resolve, reject) => {
+      let settled = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const cleanup = (): void => {
+        if (timer !== undefined) clearTimeout(timer)
+        signal.removeEventListener('abort', onAbort)
+        const waiters = this.taskNotificationWaiters.get(taskId)
+        if (waiters !== undefined) {
+          waiters.delete(wake)
+          if (waiters.size === 0) this.taskNotificationWaiters.delete(taskId)
+        }
+      }
+      const wake = (): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve()
+      }
+      const onAbort = (): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(signal.reason)
+      }
+      let waiters = this.taskNotificationWaiters.get(taskId)
+      if (waiters === undefined) {
+        waiters = new Set()
+        this.taskNotificationWaiters.set(taskId, waiters)
+      }
+      waiters.add(wake)
+      timer = setTimeout(wake, Math.min(2_147_483_647, Math.max(0, ms)))
+      signal.addEventListener('abort', onAbort, { once: true })
+      if (signal.aborted) onAbort()
+    })
+  }
+
+  /**
+   * Opt this task into 2026 `notifications/tasks` by opening a taskIds-scoped
+   * subscriptions/listen stream. Failure is non-fatal: polling remains the
+   * fallback (and notifications are only a wakeup signal, never trusted as
+   * the final snapshot).
+   */
+  private startTaskSubscription(taskId: string, signal: AbortSignal): { close(): Promise<void> } {
+    if (this.client.getProtocolEra() !== 'modern') return { close: async () => undefined }
+    const closeAbort = new AbortController()
+    const listenSignal = AbortSignal.any([signal, closeAbort.signal])
+    let closed = false
+    let subscription: { close(): Promise<void> } | undefined
+    void this.client.listen({ taskIds: [taskId] } as never, { signal: listenSignal }).then((opened) => {
+      if (closed) {
+        void opened.close().catch(() => undefined)
+        return
+      }
+      subscription = opened
+    }).catch(() => undefined)
+    return {
+      close: async () => {
+        closed = true
+        closeAbort.abort()
+        if (subscription === undefined) return
+        const opened = subscription
+        subscription = undefined
+        await opened.close().catch(() => undefined)
+      },
+    }
+  }
+
+  /**
+   * Reattach to a persisted task after restart. Unlike a live tool call this
+   * path has no tool-call deadline and never sends tasks/cancel on shutdown;
+   * it keeps waiting for the server task to settle. The normal follow loops
+   * do the actual poll/result/input work and update the durable record.
+   */
+  async resumeTaskRecord(record: TaskRecord, signal: AbortSignal): Promise<void> {
+    if (record.status === 'completed' || record.status === 'failed' || record.status === 'cancelled') return
+    if (this.currentStatus.state !== 'connected') {
+      throw new Error(`mcp-client(${this.name}): cannot resume task ${record.taskId}: server is not connected`)
+    }
+    if (this.client.getProtocolEra() !== record.era) {
+      throw new Error(`mcp-client(${this.name}): cannot resume task ${record.taskId}: protocol era changed`)
+    }
+    if (record.era === 'modern') {
+      await this.followTask(record.taskId, record.toolName, undefined, signal, false)
+      return
+    }
+    const task = await this.client.request(
+      { method: 'tasks/get', params: { taskId: record.taskId } },
+      LegacyTaskSchema,
+      { signal, timeout: SDK_TIMEOUT_DISABLED_MS },
+    )
+    await this.followLegacyTask(
+      task,
+      record.toolName,
+      signal,
+      { signal, timeout: SDK_TIMEOUT_DISABLED_MS },
+      false,
+    )
+  }
+
   /**
    * Poll a task until it is terminal. input_required prompts go through the
    * same userQuestions callback; failed/cancelled task states fail the tool
@@ -591,27 +750,54 @@ export class McpConnection {
    */
   private async followTask(
     taskId: string,
+    toolName: string,
     agent: Agent | undefined,
     signal: AbortSignal,
+    cancelOnError = true,
   ): Promise<CallToolResult> {
     const answered = new Set<string>()
-    let terminal
+    const subscription = this.startTaskSubscription(taskId, signal)
+    let terminal: DetailedTask | undefined
     try {
-      terminal = await this.tasks.waitFor(taskId, {
-        signal,
-        onUpdate: async task => {
-          if (task.status === 'input_required') {
-            await this.answerTaskInputs(task, answered, agent, signal)
-          }
-        },
-      })
+      for (;;) {
+        const seen = this.taskNotificationVersions.get(taskId) ?? 0
+        const task = await this.tasks.get(taskId, {
+          signal,
+          timeout: SDK_TIMEOUT_DISABLED_MS,
+        })
+        if (task.status === 'input_required') {
+          await this.answerTaskInputs(task, answered, agent, signal)
+        }
+        if (task.status === 'completed') {
+          await this.persistTaskState(taskId, toolName, 'completed', { result: task.result })
+          terminal = task
+          break
+        }
+        if (task.status === 'failed') {
+          await this.persistTaskState(taskId, toolName, 'failed', { error: JSON.stringify(task.error) })
+          terminal = task
+          break
+        }
+        if (task.status === 'cancelled') {
+          await this.persistTaskState(taskId, toolName, 'cancelled', { error: 'cancelled' })
+          terminal = task
+          break
+        }
+        await this.persistTaskState(taskId, toolName, task.status)
+        await this.waitForTaskChange(taskId, task.pollIntervalMs ?? 1_000, signal, seen)
+      }
     } catch (error) {
       // The wait was interrupted (caller abort/deadline) or an input could
       // not be answered. Ask the server to cancel, best effort.
-      this.cancelTask(taskId)
+      if (cancelOnError) this.cancelTask(taskId)
       throw error
+    } finally {
+      await subscription.close()
+      this.taskNotificationVersions.delete(taskId)
+      this.taskNotificationWaiters.delete(taskId)
     }
 
+    if (terminal === undefined) throw new Error(`task ${taskId} produced no terminal state`)
     if (terminal.status === 'completed') return terminal.result as unknown as CallToolResult
     if (terminal.status === 'failed') {
       throw new Error(`task ${taskId} failed: ${JSON.stringify(terminal.error)}`)

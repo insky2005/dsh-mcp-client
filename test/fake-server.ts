@@ -76,6 +76,10 @@ export interface FakeServerOptions {
   listChangedState?: { dynamicTool: boolean }
   /** Install the 2026 Tasks extension and register task_echo / task_input tools. */
   tasks?: boolean
+  /** Reuse an existing task store (e.g. across per-request server instances). */
+  taskStore?: InMemoryTaskStore
+  /** Override the Tasks extension's default poll interval (default 25ms in tests). */
+  taskPollIntervalMs?: number
 }
 
 async function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -94,10 +98,13 @@ async function sleep(ms: number, signal: AbortSignal): Promise<void> {
 
 /** Create a fresh fake MCP server with a small, deterministic tool set. */
 export function createFakeServer(options: FakeServerOptions = {}): McpServer {
-  const taskStore = options.tasks === true ? new InMemoryTaskStore() : undefined
+  const taskStore = options.tasks === true ? (options.taskStore ?? new InMemoryTaskStore()) : undefined
   const tasksExtension = taskStore === undefined
     ? undefined
-    : new TasksExtension(taskStore, { defaultTtlMs: 60_000, defaultPollIntervalMs: 25 })
+    : new TasksExtension(taskStore, {
+        defaultTtlMs: 60_000,
+        defaultPollIntervalMs: options.taskPollIntervalMs ?? 25,
+      })
   const server = new McpServer(
     { name: 'dsh-mcp-client-fake', version: '1.0.0' },
     {
@@ -454,7 +461,7 @@ export function createFakeServer(options: FakeServerOptions = {}): McpServer {
     server.registerTool('task_echo', {
       description: 'Create a task that completes with a fixed result after a short wait.',
     }, async (ctx) => {
-      const task = await tasksExtension.create(ctx, { pollIntervalMs: 25, ttlMs: 60_000 })
+      const task = await tasksExtension.create(ctx, { pollIntervalMs: options.taskPollIntervalMs ?? 25, ttlMs: 60_000 })
       const handle = taskStore!.handle(task.taskId)
       void (async () => {
         await sleep(80, handle.signal)
@@ -466,7 +473,7 @@ export function createFakeServer(options: FakeServerOptions = {}): McpServer {
     server.registerTool('task_fail', {
       description: 'Create a task that settles with a JSON-RPC error.',
     }, async (ctx) => {
-      const task = await tasksExtension.create(ctx, { pollIntervalMs: 25, ttlMs: 60_000 })
+      const task = await tasksExtension.create(ctx, { pollIntervalMs: options.taskPollIntervalMs ?? 25, ttlMs: 60_000 })
       const handle = taskStore!.handle(task.taskId)
       void (async () => {
         await sleep(30, handle.signal)
@@ -478,7 +485,7 @@ export function createFakeServer(options: FakeServerOptions = {}): McpServer {
     server.registerTool('task_slow', {
       description: 'Create a task that takes a full second unless cancelled.',
     }, async (ctx) => {
-      const task = await tasksExtension.create(ctx, { pollIntervalMs: 25, ttlMs: 60_000 })
+      const task = await tasksExtension.create(ctx, { pollIntervalMs: options.taskPollIntervalMs ?? 25, ttlMs: 60_000 })
       const handle = taskStore!.handle(task.taskId)
       void (async () => {
         await sleep(1_000, handle.signal)
@@ -490,7 +497,7 @@ export function createFakeServer(options: FakeServerOptions = {}): McpServer {
     server.registerTool('task_input', {
       description: 'Create a task that needs one elicitation answer through tasks/update.',
     }, async (ctx) => {
-      const task = await tasksExtension.create(ctx, { pollIntervalMs: 25, ttlMs: 60_000 })
+      const task = await tasksExtension.create(ctx, { pollIntervalMs: options.taskPollIntervalMs ?? 25, ttlMs: 60_000 })
       const handle = taskStore!.handle(task.taskId)
       void (async () => {
         await sleep(30, handle.signal)

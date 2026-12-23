@@ -32,6 +32,7 @@ import { type ClientOptions, type ElicitRequest, type ElicitResult, type GetProm
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { McpResourceProvider } from '@deepseek-ai/dsh-mcp-resources';
 import type { ServerConfig } from './config.js';
+import { type TaskRecord, type TaskRecordStore } from './task-store.js';
 import type { ServerState } from './status.js';
 /** Optional callbacks supplied by the plugin context. */
 export interface McpConnectionOptions {
@@ -47,6 +48,10 @@ export interface McpConnectionOptions {
      * listChanged capabilities) and registers the legacy notification handlers.
      */
     listChanged?: ClientOptions['listChanged'];
+    /** Durable task records; when omitted, task progress is only kept in memory. */
+    taskStore?: TaskRecordStore;
+    /** Non-fatal diagnostics (for example a failed task-record write). */
+    onWarning?: (message: string) => void;
 }
 /** Per-top-level-request elicitation state. */
 export interface ElicitationContext {
@@ -84,6 +89,10 @@ export declare class McpConnection {
     private readonly elicitationCompletionWaiters;
     private readonly elicit?;
     private readonly tasks;
+    private readonly taskStore?;
+    private readonly onWarning?;
+    private readonly taskNotificationVersions;
+    private readonly taskNotificationWaiters;
     constructor(name: string, config: ServerConfig, options?: McpConnectionOptions);
     /** Latest connection state, read by `/mcp-status`. */
     get status(): ServerState;
@@ -131,6 +140,26 @@ export declare class McpConnection {
      * context (accepted URLs, completion notifications, paused deadlines).
      */
     private answerTaskInputs;
+    /** Persist the latest observed state for a task, retaining its original creation time. */
+    private persistTaskState;
+    /** Bump the task's notification version and wake any poll loop sleeping on it. */
+    private noteTaskNotification;
+    /** Sleep for at most `ms`, but wake early when a task notification arrives. */
+    private waitForTaskChange;
+    /**
+     * Opt this task into 2026 `notifications/tasks` by opening a taskIds-scoped
+     * subscriptions/listen stream. Failure is non-fatal: polling remains the
+     * fallback (and notifications are only a wakeup signal, never trusted as
+     * the final snapshot).
+     */
+    private startTaskSubscription;
+    /**
+     * Reattach to a persisted task after restart. Unlike a live tool call this
+     * path has no tool-call deadline and never sends tasks/cancel on shutdown;
+     * it keeps waiting for the server task to settle. The normal follow loops
+     * do the actual poll/result/input work and update the durable record.
+     */
+    resumeTaskRecord(record: TaskRecord, signal: AbortSignal): Promise<void>;
     /**
      * Poll a task until it is terminal. input_required prompts go through the
      * same userQuestions callback; failed/cancelled task states fail the tool

@@ -4,7 +4,7 @@
 
 - 包名：`@insky2005/dsh-mcp-client`
 - 插件行 id：`insky2005-dsh-mcp-client`
-- v0.6 范围：在 v0.5 基础上增加 **MCP Tasks 扩展（`io.modelcontextprotocol/tasks`）**：**tools + resources + prompts + elicitation（form + URL） + subscriptions + tasks + `/mcp-status`**，同时支持 **stdio** 和 **streamable-http**
+- v0.6 范围：在 v0.5 基础上增加 **MCP Tasks**（`io.modelcontextprotocol/tasks` 2026 扩展 + 2025 legacy Tasks）、taskId 持久化/重启恢复与 task 通知：**tools + resources + prompts + elicitation（form + URL） + subscriptions + tasks + `/mcp-status` + `/mcp-tasks`**，同时支持 **stdio** 和 **streamable-http**
 
 ## 安装
 
@@ -14,7 +14,7 @@
 
 ```sh
 npm pack
-dsh plugin --profile desktop add ./insky2005-dsh-mcp-client-0.6.0.tgz
+dsh plugin --profile desktop add ./insky2005-dsh-mcp-client-0.6.1.tgz
 ```
 
 安装后可确认插件行显示正常，并在新会话中输入 `/mcp-status`。
@@ -174,7 +174,7 @@ MCP server 可以在 tool call、resource 请求或 prompt 请求期间请求用
 - `mcp__demo2025__elicit_url`：Accept 后显示 `waiting for completion` 等待面板；收到 completion notification 后自动关闭；`Reopen URL` / `Skip confirmation` 可用。
 - detail 里的 URL consent 链接点击后直接作为 `accept` 回答，并关闭原来的问题面板。
 
-自动测试在 `test/integration.test.ts` 中覆盖同样的流程；版本号为 `0.6.0`。
+自动测试在 `test/integration.test.ts` 中覆盖同样的流程；版本号为 `0.6.1`。
 
 ### 2026-07-28 URL-mode 示例
 
@@ -277,7 +277,9 @@ server.registerTool('elicit_url', { description: 'Request a URL elicitation' }, 
 - `completed` 的 `result` 按普通 `CallToolResult` 返回给 DSH；`failed` / `cancelled` 让工具调用失败。
 - `status: input_required` 时，把 `inputRequests` 交给同一个 `ctx.userQuestions` 流程（目前支持的 input 方法为 `elicitation/create`），再用 `tasks/update` 提交 `inputResponses`；同一个 input key 在一次 task 内只回答一次。
 - 调用方取消、`toolCallTimeoutMs` 到期，或无法回答 input 时，best-effort 发送 `tasks/cancel`，原工具调用失败。
-- 整个等待仍受 `toolCallTimeoutMs` 约束；长任务请把这台 server 的超时调大。v0.6 不持久化 taskId，没有进程重启恢复；只轮询，不订阅 `notifications/tasks`。
+- 整个等待仍受 `toolCallTimeoutMs` 约束；长任务请把这台 server 的超时调大。
+- **taskId 持久化**：创建 task 时立即把 `(serverName, taskId, era, toolName, status)` 写入 DSH `storageDomain` 的 `dsh_mcp_client_tasks` / `tasks` 表；轮询到新状态会更新记录，completed 的最终 `CallToolResult` 也保留在记录里。重启后，server 重新连上时自动恢复未终结 task 的轮询。旧 tool call 不会复活，恢复结果用 `/mcp-tasks [taskId 或 serverName 片段]` 查看；未配置 `storageDomain` 时退化为仅内存。
+- **通知**：2026 连接在拿到 taskId 后发送 `subscriptions/listen`（filter 为 `taskIds: [taskId]`）并接 `notifications/tasks`；2025 legacy 也接可选的 `notifications/tasks/status`。通知只当作唤醒信号，随后仍用 `tasks/get` 校验快照并继续轮询 fallback；订阅失败或 server 不发通知不影响任务。
 - v0.6 **不把 MCP task 映射为 DSH job**（`ctx.jobs`）；决策和取舍见 [ADR 0001](docs/adr/0001-tasks-extension.md)。
 
 ### 2025-11-25 legacy Tasks
@@ -291,6 +293,17 @@ server.registerTool('elicit_url', { description: 'Request a URL elicitation' }, 
 - 测试使用 `test/legacy-task-server.ts`（低层 stdio `Server`，支持 `legacy_task_echo` 的 required task 流程，以及 `legacy_task_input` 经 `tasks/result` 触发的 elicitation）。
 
 假 server 的 `tasks` 模式提供 `task_echo` / `task_input` / `task_fail` / `task_slow` 工具，可用于手动验证 2026 的完成、`input_required`、失败与取消。当前 desktop profile 的 `demo2026` 已同时启用 `list-changed` 和 `tasks`。2025 legacy 的 fake server 是 `test/legacy-task-server.ts`，用 `node test/legacy-task-server.ts` 的 stdio server 可验证 legacy 路径；当前 desktop profile 的 `demo2025tasks` 已配置它，可直接调用 `mcp__demo2025tasks__legacy_task_echo` / `mcp__demo2025tasks__legacy_task_input`。
+
+## `/mcp-tasks`
+
+查看持久化的 MCP task 记录（不需要进入模型上下文）：
+
+```text
+demo 3f9c... [completed] task_echo (2026-12-23T...Z) — task-complete
+demo 1a2b... [working] task_slow (2026-12-23T...Z)
+```
+
+可带 `rawInput` 作为 taskId 或 serverName 的片段过滤。重启恢复后的最终结果也在这里。
 
 ## 同名 server 与冲突
 
@@ -335,4 +348,4 @@ npm pack --dry-run
 
 源码在 `src/`：`index.ts`（插件入口）、`config.ts`（配置 schema）、`connection.ts`（官方 SDK 连接与 tool/resource/prompt/elicitation 请求）、`naming.ts`（公开工具名）、`tools.ts`（tools 桥接与事务性注册）、`prompts.ts`（`/mcp-prompt` 与 prompt 渲染）、`elicitation.ts`（elicitation schema → userQuestions 映射）、`status.ts`（`/mcp-status`）、`url-open.ts`（host 默认浏览器打开）、`url-consent.ts`（一次性 URL consent 路由）。测试使用官方 SDK 写的假 MCP server（`test/fake-server.ts`）：`modern` 只接受 2026 协议，`legacy` 走旧协议；它同时提供 text、blob、template、会失败的 resource，text、多角色、非文本内容的 prompts，以及 form / URL elicitation 与 MRTR 工具；HTTP 由 `createMcpHandler` / `legacyStatelessFallback` 提供。
 
-发布前先完成本地目录和 tarball 验证。`npm pack --dry-run` 应包含 `lib/`、`cordis.patch.yml`、`locale/*.json`、`icon.svg` 和 `README.md`。发布命令为 `npm publish --access public`；v0.6.0 尚未自动发布。
+发布前先完成本地目录和 tarball 验证。`npm pack --dry-run` 应包含 `lib/`、`cordis.patch.yml`、`locale/*.json`、`icon.svg` 和 `README.md`。发布命令为 `npm publish --access public`；v0.6.1 尚未自动发布。

@@ -25,6 +25,11 @@ interface TaskState {
 
 const TASKS = new Map<string, TaskState>()
 
+const LEGACY_TASK_POLL_INTERVAL_MS = (() => {
+  const value = Number(process.env.LEGACY_TASK_POLL_INTERVAL_MS)
+  return Number.isFinite(value) && value >= 0 ? value : 20
+})()
+
 const TaskIdParamsSchema = z.object({ taskId: z.string() }).passthrough()
 const TaskSchema = z.object({
   taskId: z.string(),
@@ -121,7 +126,7 @@ server.use('tools/call', async (request, _ctx, next) => {
     ttl: 60_000,
     createdAt: iso(),
     lastUpdatedAt: iso(),
-    pollInterval: 20,
+    pollInterval: LEGACY_TASK_POLL_INTERVAL_MS,
     readyAt: Date.now() + 30,
     kind: params.name === 'legacy_task_input' ? 'input' : 'echo',
   }

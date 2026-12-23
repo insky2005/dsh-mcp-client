@@ -27,6 +27,8 @@ import {
   type ServerStatusEntry,
 } from './status.js'
 import { createPromptCommand } from './prompts.js'
+import { createTasksCommand } from './tasks-command.js'
+import { openTaskRecordStore, type DomainTaskRecordStore } from './task-store.js'
 import { buildToolDefinitions, registerToolDefinitions } from './tools.js'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 
@@ -116,12 +118,25 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     })()
   }, 'mcp-client.lifecycle')
 
+
+  let taskStore: DomainTaskRecordStore | undefined
+  try {
+    taskStore = await openTaskRecordStore(ctx)
+  } catch (error) {
+    ctx.logger.warn(`mcp-client: could not open the durable task store: ${describeError(error)}`)
+  }
+  if (taskStore !== undefined) {
+    const store = taskStore
+    cleanups.push(() => store.close())
+  }
+
   // Available even while servers are still connecting or when none is configured.
   cleanups.push(ctx.commands.register(createStatusCommand(statusEntries)))
   cleanups.push(ctx.commands.register(createPromptCommand({
     serverNames,
     getConnection: serverName => records.get(serverName)?.connection,
   })))
+  cleanups.push(ctx.commands.register(createTasksCommand(() => taskStore?.list() ?? [])))
 
   const builtInNames = readBuiltInServerNames(ctx)
   const userQuestions = ctx.get('userQuestions') as ElicitationQuestioner | undefined
@@ -230,6 +245,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     const connection = new McpConnection(serverName, serverConfig, {
       ...elicit === undefined ? {} : { elicit },
       listChanged,
+      ...taskStore === undefined ? {} : { taskStore },
+      onWarning: message => ctx.logger.warn(message),
     })
     record.connection = connection
     cleanups.push(() => connection.dispose())
@@ -301,4 +318,20 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       ctx.logger.warn(`mcp-client(${serverName}): ${describeError(error)}`)
     }
   }))
+
+  if (taskStore !== undefined) {
+    const recoveryAbort = new AbortController()
+    const taskStoreForRecovery = taskStore
+    cleanups.push(() => recoveryAbort.abort())
+    for (const record of taskStoreForRecovery.list()) {
+      if (record.status === 'completed' || record.status === 'failed' || record.status === 'cancelled') continue
+      const connection = records.get(record.serverName)?.connection
+      if (connection === undefined || connection.status.state !== 'connected') continue
+      void connection.resumeTaskRecord(record, recoveryAbort.signal).catch(error => {
+        if (!disposed) {
+          ctx.logger.warn(`mcp-client(${record.serverName}): could not resume task ${record.taskId}: ${describeError(error)}`)
+        }
+      })
+    }
+  }
 }

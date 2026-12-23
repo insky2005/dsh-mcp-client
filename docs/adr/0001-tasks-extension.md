@@ -66,3 +66,13 @@ DSH 自己也有一套 `ctx.jobs` 后台任务 registry（`dsh-jobs` / `dsh-tool
 - 超时/取消时 best-effort 调用 legacy `tasks/cancel`。
 - SDK 2.6 对 2025 Tasks 只有类型/wire schemas，没有 runtime；本插件在 `src/legacy-tasks.ts` 写 zod result schema，并通过带 result schema 的 `Client.request(request, schema)` 适配。
 - 仍然不把 task 映射成 DSH job；仍不持久化 taskId。
+
+
+## Addendum（v0.6.1：taskId 持久化、重启恢复、task 通知）
+
+v0.6.1 将 v0.6.0 的“不持久化 taskId、不订阅 task 通知”补充为：
+
+- 通过 DSH `storageDomain` 的 `dsh_mcp_client_tasks` domain（`tasks` table）持久化 task 记录（serverName/taskId/era/toolName/status、最终结果）；启动时对未终结的记录用原 `tasks/get` / `tasks/result` 流程恢复，恢复任务没有 `toolCallTimeoutMs` 截止，也不在插件卸载时 cancel。
+- 2026 Task 创建后发送 `subscriptions/listen`，filter 为 `taskIds: [taskId]`，处理 `notifications/tasks`；2025 处理可选的 `notifications/tasks/status`。通知只用作唤醒轮询，不作为可信快照，轮询仍是 fallback。
+- 增加 `/mcp-tasks` 查询记录和恢复结果。
+- 仍然不把 task 映射成 DSH job；恢复后的结果不会自动注入旧的 tool call。

@@ -130,7 +130,7 @@ servers:
 
 实现使用官方 SDK 2.6 的 MCP OAuth 流程：Protected Resource / Authorization Server metadata discovery、动态客户端注册（没有 `clientId` 时）、Authorization Code + PKCE、token exchange。客户端 metadata 使用 `client_name: DeepSeek Harness`，并采用与内置客户端相同的 `/mcp/oauth/callback/<64位hex>` 回调路径形状，以匹配 authx 等部署的 DCR 信任类白名单。回调由 DSH 的 `webServer` 提供，每个 server 使用 `/mcp/oauth/callback/<64位sha256>`（与内置 MCP 客户端相同的 DCR 信任回调形状；在 DSH 中挂到 `webserver/request` 预路由事件上，避免跨站重定向被普通路由的 source check 拒绝；只接受本实例生成的随机 `state`，一次性使用并校验 `iss`）。授权开始时默认浏览器会打开授权 URL；`/mcp-status` 同时显示 `authorizing — open <url>`。`authorizationTimeoutMs` 覆盖浏览器回调与 token exchange，超时后显示 `failed: ... OAuth authorization timed out`。
 
-token、refresh token、expiresAt、动态注册的客户端信息与 discovery state 存在 `ctx.credentials` 的 record 中（key 为 `insky2005-dsh-mcp-client/oauth-<hash>`，hash 来自 serverName + 配置 URL，不含 secret）；不会写到配置或状态文本。连接被 401 拒绝但仍在有效期时，通过 refresh token 刷新后重试一次；`expiresAt` 已过时在下一次请求前主动刷新。refresh 失败会清掉不可用 token，下一次重连会重新走授权流程。OAuth 的 bearer token 也复用于自动重连。`oauth` 不能与静态 `Authorization` header 同时配置；需要 `ctx.credentials` 和 DSH `webServer`，缺少时该 server 显示清晰的 `failed` 状态，不影响其他 server。
+token、refresh token、expiresAt、动态注册的客户端信息与 discovery state 存在 `ctx.credentials` 的 record 中（key 为 `insky2005-dsh-mcp-client/oauth-<hash>`，hash 来自 serverName + 配置 URL，不含 secret）；不会写到配置或状态文本。连接被 401 拒绝但仍在有效期时，通过 refresh token 刷新后重试一次；`expiresAt` 已过时在下一次请求前主动刷新。refresh 失败会清掉不可用 token，下一次重连会重新走授权流程。OAuth 的 bearer token 也复用于自动重连。`oauth` 不能与静态 `Authorization` header 同时配置；需要 `ctx.credentials` 和 DSH `webServer`，缺少时该 server 显示清晰的 `failed` 状态，不影响其他 server。 启动时如果这两个可选服务尚未挂载，插件会通过 Cordis 可选注入等待，服务就绪后再继续初始化，不会在启动顺序竞争时永久停在 `failed`。
 
 ## 工具命名
 

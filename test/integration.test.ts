@@ -1640,13 +1640,21 @@ describe('OAuth for streamable-http', () => {
     const web = createConsentWebServer()
     const sse: FakeOAuthServer = oauth
 
-    const first = createTestContext({ credentials, webServer: web.server })
+    // Simulate DSH startup ordering: the plugin applies before the optional
+    // credentials and webServer services mount. Cordis' inject callback must
+    // run the OAuth setup once both are available, instead of permanently
+    // failing with "OAuth requires ctx.credentials".
+    const first = createTestContext()
     let tokenBeforeRestart = ''
     try {
       await apply(first.ctx, resolveConfig({ demo: httpConfig(sse.mcpUrl, {
         oauth: { scope: 'mcp:read' },
         reconnect: { initialDelayMs: 20, maxDelayMs: 80, maxAttempts: 3 },
       }) }))
+      expect(first.tools.size).toBe(0)
+      first.provideService('credentials', credentials)
+      first.provideService('webServer', web.server)
+      await new Promise(resolve => setTimeout(resolve, 0))
       const status = await waitForStatus(first, /^demo: authorizing /m)
       const authorizationUrl = /open (https?:\/\/\S+)/.exec(status)?.[1]
       expect(authorizationUrl).toBeDefined()
@@ -1749,8 +1757,11 @@ describe('OAuth for streamable-http', () => {
     }
   }, 30_000)
 
-  it('reports missing OAuth services and refuses OAuth beside an Authorization header', async () => {
+  it('reports missing OAuth services when optional injection is unavailable', async () => {
     const h = createTestContext()
+    // A bare apply caller without Cordis' inject facility takes the direct
+    // path and reports the missing service instead of waiting forever.
+    ;(h.ctx as unknown as { inject?: unknown }).inject = undefined
     await apply(h.ctx, resolveConfig({ demo: httpConfig('http://127.0.0.1:1/mcp', {
       oauth: {},
       reconnect: { enabled: false },

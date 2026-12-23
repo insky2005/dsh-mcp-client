@@ -42,6 +42,8 @@ export interface TestContext {
   dispose(): Promise<void>
   invoke(name: string, args?: unknown, signal?: AbortSignal): Promise<unknown>
   requestResource(server: string, request: McpResourceRequest, signal?: AbortSignal): Promise<unknown>
+  /** Late-bind an optional service and wake Cordis-style `ctx.inject` waiters. */
+  provideService(name: string, value: unknown): void
 }
 
 export function createTestContext(options: TestContextOptions = {}): TestContext {
@@ -50,6 +52,8 @@ export function createTestContext(options: TestContextOptions = {}): TestContext
   const resourceProviders = new Map<string, McpResourceProvider>()
   const cleanups: Array<() => unknown> = []
   const warnings: string[] = []
+  const providedServices = new Map<string, unknown>()
+  const serviceWaiters = new Map<string, Set<() => void>>()
 
   const resourceService = options.resources === false
     ? undefined
@@ -70,6 +74,17 @@ export function createTestContext(options: TestContextOptions = {}): TestContext
     info: () => undefined,
     debug: () => undefined,
     error: (...args: unknown[]) => { warnings.push(args.map(String).join(' ')) },
+  }
+
+  const lookup = (name: string): unknown => {
+    if (providedServices.has(name)) return providedServices.get(name)
+    if (name === 'mcpManager') return options.manager
+    if (name === 'mcpResources') return resourceService
+    if (name === 'userQuestions') return options.userQuestions
+    if (name === 'webServer') return options.webServer
+    if (name === 'storageDomain') return options.storageDomain
+    if (name === 'credentials') return options.credentials
+    return undefined
   }
 
   const ctx = {
@@ -99,14 +114,28 @@ export function createTestContext(options: TestContextOptions = {}): TestContext
         }
       },
     },
-    get(name: string) {
-      if (name === 'mcpManager') return options.manager
-      if (name === 'mcpResources') return resourceService
-      if (name === 'userQuestions') return options.userQuestions
-      if (name === 'webServer') return options.webServer
-      if (name === 'storageDomain') return options.storageDomain
-      if (name === 'credentials') return options.credentials
-      return undefined
+    get: lookup,
+    inject(dependencies: string[], callback: (inner: Context) => unknown) {
+      return new Promise<void>((resolve, reject) => {
+        const ready = (): boolean => dependencies.every(dep => lookup(dep) !== undefined)
+        let started = false
+        const run = (): void => {
+          if (started || !ready()) return
+          started = true
+          for (const dep of dependencies) serviceWaiters.get(dep)?.delete(wake)
+          Promise.resolve().then(() => callback(ctx)).then(() => resolve(), reject)
+        }
+        const wake = (): void => { run() }
+        if (ready()) { run(); return }
+        for (const dep of dependencies) {
+          let waiters = serviceWaiters.get(dep)
+          if (waiters === undefined) {
+            waiters = new Set()
+            serviceWaiters.set(dep, waiters)
+          }
+          waiters.add(wake)
+        }
+      })
     },
   } as unknown as Context
 
@@ -116,6 +145,13 @@ export function createTestContext(options: TestContextOptions = {}): TestContext
     commands,
     resourceProviders,
     warnings,
+    provideService(name, value) {
+      providedServices.set(name, value)
+      const waiters = serviceWaiters.get(name)
+      if (waiters === undefined) return
+      serviceWaiters.delete(name)
+      for (const wake of [...waiters]) wake()
+    },
     async dispose() {
       while (cleanups.length > 0) {
         const cleanup = cleanups.pop()!

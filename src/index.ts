@@ -31,7 +31,7 @@ import { createTasksCommand, createTaskListCommand } from './tasks-command.js'
 import { openTaskRecordStore, type DomainTaskRecordStore } from './task-store.js'
 import { buildToolDefinitions, registerToolDefinitions } from './tools.js'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
-import type { CredentialResolver } from './templates.js'
+import { credentialRefsIn, templatedFields, type CredentialResolver } from './templates.js'
 import { McpOAuth, OAuthCallbackBroker, type OAuthCredentialStore } from './oauth.js'
 
 export { Config }
@@ -82,12 +82,44 @@ function readBuiltInServerNames(ctx: Context): Set<string> {
   }
 }
 
+/** Optional services this configuration needs before its connections can start. */
+function requiredOptionalServices(config: Config): string[] {
+  const servers = Object.values(config.servers)
+  const oauthServers = servers.filter(server => server.transport === 'streamable-http' && server.oauth !== undefined)
+  const usesCredentials = oauthServers.length > 0 || servers.some(server =>
+    templatedFields(server).some(([value]) => credentialRefsIn(value).length > 0))
+  const services: string[] = []
+  if (usesCredentials) services.push('credentials')
+  if (oauthServers.length > 0) services.push('webServer')
+  return services
+}
+
+/**
+ * Start the plugin. OAuth/template configurations need optional services that
+ * can mount after this plugin during DSH startup. Rather than reading
+ * `ctx.get()` once and permanently reporting "service unavailable", schedule
+ * the real setup through Cordis' optional injection callback and return; the
+ * child fiber starts as soon as the required services are available, and is
+ * unloaded/reloaded with them.
+ */
+export async function apply(ctx: Context, config: Config): Promise<void> {
+  const missing = requiredOptionalServices(config).filter(name => ctx.get(name) === undefined)
+  const inject = (ctx as unknown as {
+    inject?: (dependencies: string[], callback: (inner: Context) => Promise<void>) => unknown
+  }).inject
+  if (missing.length > 0 && typeof inject === 'function') {
+    inject.call(ctx, missing, inner => applyConfigured(inner, config))
+    return
+  }
+  await applyConfigured(ctx, config)
+}
+
 /**
  * Connect every configured server, register its tools, and expose
  * `/mcp-status`. One server's failure or conflict is recorded in its
  * status only; it never rejects activation or affects the other servers.
  */
-export async function apply(ctx: Context, config: Config): Promise<void> {
+async function applyConfigured(ctx: Context, config: Config): Promise<void> {
   const serverNames = Object.keys(config.servers)
   const records = new Map<string, ServerRecord>()
   for (const serverName of serverNames) {

@@ -24,8 +24,11 @@ export declare const name = "insky2005-dsh-mcp-client";
 /** Services required by this plugin. `mcpManager`, `mcpResources` and `userQuestions` are looked up optionally. */
 export declare const inject: string[];
 /**
- * Connect every configured server, register its tools, and expose
- * `/mcp-status`. One server's failure or conflict is recorded in its
- * status only; it never rejects activation or affects the other servers.
+ * Start the plugin. OAuth/template configurations need optional services that
+ * can mount after this plugin during DSH startup. Rather than reading
+ * `ctx.get()` once and permanently reporting "service unavailable", schedule
+ * the real setup through Cordis' optional injection callback and return; the
+ * child fiber starts as soon as the required services are available, and is
+ * unloaded/reloaded with them.
  */
 export declare function apply(ctx: Context, config: Config): Promise<void>;

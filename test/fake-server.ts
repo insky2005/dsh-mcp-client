@@ -17,6 +17,7 @@ import {
   legacyStatelessFallback,
   type McpServerFactory,
 } from '@modelcontextprotocol/server'
+import { InMemoryTaskStore, TasksExtension } from '@modelcontextprotocol/server/ext/tasks'
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
 
@@ -73,6 +74,8 @@ export interface FakeServerOptions {
   listChanged?: boolean
   /** Shared across per-request HTTP server instances so the dynamic list survives. */
   listChangedState?: { dynamicTool: boolean }
+  /** Install the 2026 Tasks extension and register task_echo / task_input tools. */
+  tasks?: boolean
 }
 
 async function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -91,6 +94,10 @@ async function sleep(ms: number, signal: AbortSignal): Promise<void> {
 
 /** Create a fresh fake MCP server with a small, deterministic tool set. */
 export function createFakeServer(options: FakeServerOptions = {}): McpServer {
+  const taskStore = options.tasks === true ? new InMemoryTaskStore() : undefined
+  const tasksExtension = taskStore === undefined
+    ? undefined
+    : new TasksExtension(taskStore, { defaultTtlMs: 60_000, defaultPollIntervalMs: 25 })
   const server = new McpServer(
     { name: 'dsh-mcp-client-fake', version: '1.0.0' },
     {
@@ -99,6 +106,7 @@ export function createFakeServer(options: FakeServerOptions = {}): McpServer {
         ...(options.resources === false ? {} : { resources: options.listChanged === true ? { listChanged: true } : {} }),
         ...(options.prompts === false ? {} : { prompts: options.listChanged === true ? { listChanged: true } : {} }),
       },
+      ...tasksExtension === undefined ? {} : { extensions: [tasksExtension] },
     },
   )
 
@@ -442,6 +450,66 @@ export function createFakeServer(options: FakeServerOptions = {}): McpServer {
     })
   }
 
+  if (tasksExtension !== undefined) {
+    server.registerTool('task_echo', {
+      description: 'Create a task that completes with a fixed result after a short wait.',
+    }, async (ctx) => {
+      const task = await tasksExtension.create(ctx, { pollIntervalMs: 25, ttlMs: 60_000 })
+      const handle = taskStore!.handle(task.taskId)
+      void (async () => {
+        await sleep(80, handle.signal)
+        await handle.complete({ content: [{ type: 'text', text: 'task-complete' }], isError: false })
+      })().catch(() => undefined)
+      return task
+    })
+
+    server.registerTool('task_fail', {
+      description: 'Create a task that settles with a JSON-RPC error.',
+    }, async (ctx) => {
+      const task = await tasksExtension.create(ctx, { pollIntervalMs: 25, ttlMs: 60_000 })
+      const handle = taskStore!.handle(task.taskId)
+      void (async () => {
+        await sleep(30, handle.signal)
+        await handle.fail({ code: -32603, message: 'task boom' })
+      })().catch(() => undefined)
+      return task
+    })
+
+    server.registerTool('task_slow', {
+      description: 'Create a task that takes a full second unless cancelled.',
+    }, async (ctx) => {
+      const task = await tasksExtension.create(ctx, { pollIntervalMs: 25, ttlMs: 60_000 })
+      const handle = taskStore!.handle(task.taskId)
+      void (async () => {
+        await sleep(1_000, handle.signal)
+        await handle.complete({ content: [{ type: 'text', text: 'slow-complete' }], isError: false })
+      })().catch(() => undefined)
+      return task
+    })
+
+    server.registerTool('task_input', {
+      description: 'Create a task that needs one elicitation answer through tasks/update.',
+    }, async (ctx) => {
+      const task = await tasksExtension.create(ctx, { pollIntervalMs: 25, ttlMs: 60_000 })
+      const handle = taskStore!.handle(task.taskId)
+      void (async () => {
+        await sleep(30, handle.signal)
+        const responses = await handle.requireInput({
+          value: inputRequired.elicit({
+            message: 'Provide a value for the task.',
+            requestedSchema: ELICIT_VALUE_SCHEMA as never,
+          }),
+        })
+        const view = inputResponse(responses, 'value')
+        const value = view.kind === 'elicit' && view.action === 'accept' && view.content !== undefined
+          ? String(view.content.value)
+          : ''
+        await handle.complete({ content: [{ type: 'text', text: `task-input:${value}` }], isError: false })
+      })().catch(() => undefined)
+      return task
+    })
+  }
+
   return server
 }
 
@@ -558,5 +626,6 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
     resources: !process.argv.includes('no-resources'),
     prompts: !process.argv.includes('no-prompts'),
     listChanged: process.argv.includes('list-changed'),
+    tasks: process.argv.includes('tasks'),
   })
 }

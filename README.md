@@ -4,7 +4,7 @@
 
 - 包名：`@insky2005/dsh-mcp-client`
 - 插件行 id：`insky2005-dsh-mcp-client`
-- v0.5 范围：在 v0.4 基础上增加 **list-changed subscriptions**：**tools + resources + prompts + elicitation（form + URL） + subscriptions + `/mcp-status`**，同时支持 **stdio** 和 **streamable-http**
+- v0.6 范围：在 v0.5 基础上增加 **MCP Tasks 扩展（`io.modelcontextprotocol/tasks`）**：**tools + resources + prompts + elicitation（form + URL） + subscriptions + tasks + `/mcp-status`**，同时支持 **stdio** 和 **streamable-http**
 
 ## 安装
 
@@ -14,7 +14,7 @@
 
 ```sh
 npm pack
-dsh plugin --profile desktop add ./insky2005-dsh-mcp-client-0.5.0.tgz
+dsh plugin --profile desktop add ./insky2005-dsh-mcp-client-0.6.0.tgz
 ```
 
 安装后可确认插件行显示正常，并在新会话中输入 `/mcp-status`。
@@ -63,7 +63,7 @@ dsh plugin --profile desktop add ./insky2005-dsh-mcp-client-0.5.0.tgz
 
 未知字段会报配置校验错误。stdio 子进程的环境不是整个 `process.env`，而是 `@deepseek-ai/dsh-subprocess` 的 `scrubbedParentEnv()` 再合并用户配置的 `env`。
 
-v0.5 **不支持**：OAuth、`${credential:...}` 模板、`toolLoading: on-demand`、自动重连、`enabled` 开关；也不支持按 URI 的 `resources/subscribe` 更新通知和 tasks（list-changed 订阅已支持）。
+v0.6 **不支持**：OAuth、`${credential:...}` 模板、`toolLoading: on-demand`、自动重连、`enabled` 开关；也不支持按 URI 的 `resources/subscribe` 更新通知。2026 Tasks 扩展已支持；2025-11-25 的旧 Tasks 语义不支持。
 
 ## 工具命名
 
@@ -174,7 +174,7 @@ MCP server 可以在 tool call、resource 请求或 prompt 请求期间请求用
 - `mcp__demo2025__elicit_url`：Accept 后显示 `waiting for completion` 等待面板；收到 completion notification 后自动关闭；`Reopen URL` / `Skip confirmation` 可用。
 - detail 里的 URL consent 链接点击后直接作为 `accept` 回答，并关闭原来的问题面板。
 
-自动测试在 `test/integration.test.ts` 中覆盖同样的流程；版本号为 `0.5.0`。
+自动测试在 `test/integration.test.ts` 中覆盖同样的流程；版本号为 `0.6.0`。
 
 ### 2026-07-28 URL-mode 示例
 
@@ -266,7 +266,22 @@ server.registerTool('elicit_url', { description: 'Request a URL elicitation' }, 
 - 仅支持 list-changed 订阅；按 URI 的 `resources/subscribe` / `notifications/resources/updated` 不支持。
 - 订阅流断开后不会自动 re-listen；连接进入 `failed` 后按现有生命周期重载。
 
-假 server 可用 `list-changed` 模式验证：它声明 `listChanged`，并暴露 `mutate_tools` 工具，调用一次会注册/卸载 `dynamic_tool` 并发送 `tools/list_changed`。当前 desktop profile 的 `demo2026` 和 `demo2025` 已加上 `list-changed` 参数，可以直接调用 `mcp__demo2026__mutate_tools` 或 `mcp__demo2025__mutate_tools` 观察 `dynamic_tool` 的出现/消失；`demo` 是不带订阅的普通 2026 对照。测试还覆盖了 stdio 与 Streamable HTTP 的 modern 订阅、以及 legacy 通知。
+假 server 可用 `list-changed` 模式验证：它声明 `listChanged`，并暴露 `mutate_tools` 工具，调用一次会注册/卸载 `dynamic_tool` 并发送 `tools/list_changed`。当前 desktop profile 的 `demo2026` 已加上 `list-changed` 和 `tasks` 参数；`demo2025` 已加上 `list-changed` 参数，可以直接调用 `mcp__demo2026__mutate_tools` 或 `mcp__demo2025__mutate_tools` 观察 `dynamic_tool` 的出现/消失；`demo` 是不带订阅的普通 2026 对照。测试还覆盖了 stdio 与 Streamable HTTP 的 modern 订阅、以及 legacy 通知。
+
+## Tasks（v0.6）
+
+已升级官方 SDK 到 2.6.0，并接入 MCP `2026-07-28` 的 **Tasks 扩展**（`io.modelcontextprotocol/tasks`）：
+
+- client 在 2026 请求的 capabilities 中声明 `io.modelcontextprotocol/tasks`；`tools/call` 可以返回 `resultType: "task"`。
+- 插件按 `pollIntervalMs` 用 `tasks/get` 轮询，直到 `completed` / `failed` / `cancelled`。
+- `completed` 的 `result` 按普通 `CallToolResult` 返回给 DSH；`failed` / `cancelled` 让工具调用失败。
+- `status: input_required` 时，把 `inputRequests` 交给同一个 `ctx.userQuestions` 流程（目前支持的 input 方法为 `elicitation/create`），再用 `tasks/update` 提交 `inputResponses`；同一个 input key 在一次 task 内只回答一次。
+- 调用方取消、`toolCallTimeoutMs` 到期，或无法回答 input 时，best-effort 发送 `tasks/cancel`，原工具调用失败。
+- 整个等待仍受 `toolCallTimeoutMs` 约束；长任务请把这台 server 的超时调大。v0.6 不持久化 taskId，没有进程重启恢复；只轮询，不订阅 `notifications/tasks`。
+- v0.6 **不把 MCP task 映射为 DSH job**（`ctx.jobs`）；决策和取舍见 [ADR 0001](docs/adr/0001-tasks-extension.md)。
+- 只支持 2026-07-28 的 Tasks 扩展；2025-11-25 的旧 Tasks 语义（task-augmented request）不支持。
+
+假 server 的 `tasks` 模式提供 `task_echo` / `task_input` / `task_fail` / `task_slow` 工具，可用于手动验证完成、`input_required`、失败与取消。当前 desktop profile 的 `demo2026` 已同时启用 `list-changed` 和 `tasks`。
 
 ## 同名 server 与冲突
 
@@ -311,4 +326,4 @@ npm pack --dry-run
 
 源码在 `src/`：`index.ts`（插件入口）、`config.ts`（配置 schema）、`connection.ts`（官方 SDK 连接与 tool/resource/prompt/elicitation 请求）、`naming.ts`（公开工具名）、`tools.ts`（tools 桥接与事务性注册）、`prompts.ts`（`/mcp-prompt` 与 prompt 渲染）、`elicitation.ts`（elicitation schema → userQuestions 映射）、`status.ts`（`/mcp-status`）、`url-open.ts`（host 默认浏览器打开）、`url-consent.ts`（一次性 URL consent 路由）。测试使用官方 SDK 写的假 MCP server（`test/fake-server.ts`）：`modern` 只接受 2026 协议，`legacy` 走旧协议；它同时提供 text、blob、template、会失败的 resource，text、多角色、非文本内容的 prompts，以及 form / URL elicitation 与 MRTR 工具；HTTP 由 `createMcpHandler` / `legacyStatelessFallback` 提供。
 
-发布前先完成本地目录和 tarball 验证。`npm pack --dry-run` 应包含 `lib/`、`cordis.patch.yml`、`locale/*.json`、`icon.svg` 和 `README.md`。发布命令为 `npm publish --access public`；v0.5.0 尚未自动发布。
+发布前先完成本地目录和 tarball 验证。`npm pack --dry-run` 应包含 `lib/`、`cordis.patch.yml`、`locale/*.json`、`icon.svg` 和 `README.md`。发布命令为 `npm publish --access public`；v0.6.0 尚未自动发布。

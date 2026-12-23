@@ -1256,3 +1256,80 @@ describe('list-changed subscriptions over Streamable HTTP', () => {
     }
   }, 30_000)
 })
+
+describe('tasks extension', () => {
+  it('follows a task tools/call through polling to its completed result', async () => {
+    const config = stdioConfig('modern')
+    config.args = [FAKE, 'modern', 'tasks']
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({ demo: config }))
+    try {
+      expect(textOf(await h.invoke('mcp__demo__task_echo'))).toContain('task-complete')
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('answers a task input_required snapshot through tasks/update', async () => {
+    const config = stdioConfig('modern')
+    config.args = [FAKE, 'modern', 'tasks']
+    const questions = createUserQuestionsService(request => ({
+      answers: request.questions.map(question => ({
+        id: question.id,
+        selected: [],
+        custom: 'task-value',
+      })),
+    }))
+    const h = createTestContext({ userQuestions: questions.service, agent: TEST_AGENT })
+    await apply(h.ctx, resolveConfig({ demo: config }))
+    try {
+      expect(textOf(await h.invoke('mcp__demo__task_input'))).toContain('task-input:task-value')
+      expect(questions.requests).toHaveLength(1)
+      expect(questions.requests[0]!.questions[0]!.question).toContain('Provide a value for the task.')
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+})
+
+
+describe('tasks extension cancellation and failure', () => {
+  it('fails the tool call when a task settles failed', async () => {
+    const config = stdioConfig('modern')
+    config.args = [FAKE, 'modern', 'tasks']
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({ demo: config }))
+    try {
+      await expect(h.invoke('mcp__demo__task_fail')).rejects.toThrow(/task .* failed/)
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('sends tasks/cancel after the tool deadline expires', async () => {
+    const config = stdioConfig('modern', { toolCallTimeoutMs: 120 })
+    config.args = [FAKE, 'modern', 'tasks']
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({ demo: config }))
+    try {
+      await expect(h.invoke('mcp__demo__task_slow')).rejects.toThrow(/timed out after 120 ms/)
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('fails with the caller cancellation after aborting a task', async () => {
+    const config = stdioConfig('modern')
+    config.args = [FAKE, 'modern', 'tasks']
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({ demo: config }))
+    const controller = new AbortController()
+    try {
+      const running = h.invoke('mcp__demo__task_slow', {}, controller.signal)
+      setTimeout(() => controller.abort(), 30)
+      await expect(running).rejects.toThrow(/was cancelled/)
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+})

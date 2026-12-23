@@ -22,6 +22,11 @@
  * subscriptions/listen stream and legacy connections receive the unsolicited
  * list-changed notifications. Refreshed tools are handed back to the plugin
  * for atomic re-registration.
+ *
+ * v0.6 installs the SDK Tasks extension on modern connections: a task-created
+ * tools/call is polled through tasks/get, input_required snapshots are answered
+ * through tasks/update (using the same DSH question flow), and the final tool
+ * result is unwrapped for the tool bridge.
  */
 import { type ClientOptions, type ElicitRequest, type ElicitResult, type GetPromptResult, type ListPromptsResult, type Tool, type Transport } from '@modelcontextprotocol/client';
 import type { Agent } from '@deepseek-ai/dsh-agent';
@@ -77,6 +82,8 @@ export declare class McpConnection {
     private readonly acceptedUrlElicitations;
     private readonly completedElicitationIds;
     private readonly elicitationCompletionWaiters;
+    private readonly elicit?;
+    private readonly tasks;
     constructor(name: string, config: ServerConfig, options?: McpConnectionOptions);
     /** Latest connection state, read by `/mcp-status`. */
     get status(): ServerState;
@@ -108,6 +115,20 @@ export declare class McpConnection {
      * per-call timeout. Errors always name the server and upstream tool.
      */
     callTool(rawName: string, args: Record<string, unknown>, signal: AbortSignal, agent?: Agent): Promise<unknown>;
+    /** Best-effort tasks/cancel after an interrupted wait. */
+    private cancelTask;
+    /**
+     * Answer a task's outstanding inputRequests. Uses the same DSH question
+     * callback as the MRTR elisitation path and the same top-level request
+     * context (accepted URLs, completion notifications, paused deadlines).
+     */
+    private answerTaskInputs;
+    /**
+     * Poll a task until it is terminal. input_required prompts go through the
+     * same userQuestions callback; failed/cancelled task states fail the tool
+     * call. Caller abort and tool deadlines attempt tasks/cancel.
+     */
+    private followTask;
     /**
      * Run one resource operation with the same timeout and cancellation
      * semantics as a tool call. The SDK owns cursor paging; an explicit cursor

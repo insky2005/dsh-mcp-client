@@ -420,8 +420,9 @@ dsh plugin --profile desktop add ./insky2005-dsh-mcp-client-0.1.0.tgz
 - **v0.3 prompts**：`client.listPrompts()` / `getPrompt()`；`/mcp-prompt` slash command 或选择器；不注册成模型工具。结果通过 `agent.followup(...)` 作为用户消息进入会话。
 - **v0.4 MRTR / elicitation**：`resultType: 'input_required'` → `ctx.userQuestions.ask()` → 带 `inputResponses` 重试原请求；只在该声明时才在 capabilities 里声明；限制轮数、超时、取消。
 - **v0.5 subscriptions**：`client.listen(filter)`（modern）与 `listChanged`（legacy）分支；更新后原子替换工具注册。
-- **v1.0 tasks**：官方扩展 `io.modelcontextprotocol/tasks`；先写 ADR，接 DSH 的 job 生命周期。
+- **v0.6 tasks**：官方扩展 `io.modelcontextprotocol/tasks`；先写 ADR，接 DSH 的 job 生命周期。
 - **之后**：OAuth、凭据模板、自动重连、on-demand tool loading、`enabled` 开关、管理 UI。
+- **1.0**：留到对外 API 与行为稳定后再发；不再因为增加一个功能就跳到 1.0。
 - **不做**：Roots、Sampling（2026-07-28 已弃用）；MCP Apps（独立工程）；任何自动批准 elicitation。
 
 ---
@@ -487,11 +488,11 @@ dsh plugin --profile desktop add ./insky2005-dsh-mcp-client-0.1.0.tgz
 - legacy：`ClientOptions.listChanged` / `resources/subscribe` 分支；按 `getProtocolEra()` 区分。
 - 变化到达后重新拉取列表、**原子替换**已注册工具；不要把每条通知塞进模型上下文。
 
-### Tasks（v1.0）
+### Tasks（v0.6）
 
 - 官方扩展 `io.modelcontextprotocol/tasks`（不是核心）：`tasks/get` 轮询、取消、输入。
-- 先写 ADR：用 DSH 哪个持久层/后台机制。否则会造出第二套生命周期。
-- 官方 SDK 里有 tasks 相关 schema；需验证能力声明和工具返回 task handle 的路径。
+- 先写 ADR：见 `docs/adr/0001-tasks-extension.md`。结论是 v0.6.0 先 inline polling；不把 task 映射成 DSH job，避免两套生命周期。
+- SDK 2.2.0 没有 2026 Tasks 扩展示例运行时；升级到 2.6.0，使用 `@modelcontextprotocol/client/ext/tasks`。
 
 ### 明确不做
 
@@ -509,7 +510,7 @@ dsh plugin --profile desktop add ./insky2005-dsh-mcp-client-0.1.0.tgz
 | prompts | ❌ | v0.3 |
 | MRTR / elicitation | ❌（capabilities: {}） | v0.4 |
 | `subscriptions/listen` | ❌（仅 tools listChanged） | v0.5 |
-| Tasks 扩展 | ❌（`MCP_UNSUPPORTED_TASK_EXECUTION`） | v1.0 |
+| Tasks 扩展 | ❌（`MCP_UNSUPPORTED_TASK_EXECUTION`） | v0.6 |
 | OAuth / 凭据模板 | ✅ | 后续，先不做 |
 | MCP Apps | ❌ | 不做 |
 

@@ -22,10 +22,16 @@
  * subscriptions/listen stream and legacy connections receive the unsolicited
  * list-changed notifications. Refreshed tools are handed back to the plugin
  * for atomic re-registration.
+ *
+ * v0.6 installs the SDK Tasks extension on modern connections: a task-created
+ * tools/call is polled through tasks/get, input_required snapshots are answered
+ * through tasks/update (using the same DSH question flow), and the final tool
+ * result is unwrapped for the tool bridge.
  */
 import {
   Client,
   StreamableHTTPClientTransport,
+  type CallToolResult,
   type ClientOptions,
   type ElicitRequest,
   type ElicitResult,
@@ -34,6 +40,7 @@ import {
   type Tool,
   type Transport,
 } from '@modelcontextprotocol/client'
+import { TasksClientExtension, type DetailedTask } from '@modelcontextprotocol/client/ext/tasks'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { McpResourceProvider, McpResourceRequest } from '@deepseek-ai/dsh-mcp-resources'
@@ -134,10 +141,14 @@ export class McpConnection {
   private readonly acceptedUrlElicitations = new Set<string>()
   private readonly completedElicitationIds = new Set<string>()
   private readonly elicitationCompletionWaiters = new Map<string, Set<() => void>>()
+  private readonly elicit?: NonNullable<McpConnectionOptions['elicit']>
+  private readonly tasks: TasksClientExtension
 
   constructor(name: string, config: ServerConfig, options: McpConnectionOptions = {}) {
     this.name = name
     this.config = config
+    this.elicit = options.elicit
+    this.tasks = new TasksClientExtension()
     this.client = new Client(
       { name: CLIENT_NAME, version: CLIENT_VERSION },
       {
@@ -152,6 +163,7 @@ export class McpConnection {
         // or this round cap. The outer per-call timeout still bounds the whole
         // flow.
         inputRequired: { autoFulfill: true, maxRounds: MAX_INPUT_REQUIRED_ROUNDS },
+        extensions: [this.tasks],
         ...options.listChanged === undefined ? {} : { listChanged: options.listChanged },
       },
     )
@@ -420,8 +432,90 @@ export class McpConnection {
     signal: AbortSignal,
     agent?: Agent,
   ): Promise<unknown> {
-    return await this.runRequest(signal, `tool "${rawName}"`, agent, options =>
-      this.client.callTool({ name: rawName, arguments: args }, options))
+    return await this.runRequest(signal, `tool "${rawName}"`, agent, async options => {
+      const outcome = await this.tasks.callTool({ name: rawName, arguments: args }, options)
+      if (outcome.kind === 'result') return outcome.result
+      return await this.followTask(outcome.task.taskId, agent, options.signal)
+    })
+  }
+
+  /** Best-effort tasks/cancel after an interrupted wait. */
+  private cancelTask(taskId: string): void {
+    void this.tasks.cancel(taskId, { signal: AbortSignal.timeout(2_000) }).catch(() => undefined)
+  }
+
+  /**
+   * Answer a task's outstanding inputRequests. Uses the same DSH question
+   * callback as the MRTR elisitation path and the same top-level request
+   * context (accepted URLs, completion notifications, paused deadlines).
+   */
+  private async answerTaskInputs(
+    task: Extract<DetailedTask, { status: 'input_required' }>,
+    answered: Set<string>,
+    agent: Agent | undefined,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const elicit = this.elicit
+    if (elicit === undefined) {
+      throw new Error(`mcp-client(${this.name}): task ${task.taskId} requests input, but no user-questions handler is available`)
+    }
+
+    const responses: Record<string, ElicitResult> = {}
+    for (const [key, request] of Object.entries(task.inputRequests)) {
+      if (answered.has(key)) continue
+      if (request.method !== 'elicitation/create') {
+        throw new Error(`mcp-client(${this.name}): task ${task.taskId} requests unsupported input method ${JSON.stringify(request.method)}`)
+      }
+      const lease = this.beginElicitation()
+      try {
+        const result = await elicit(request as ElicitRequest, signal, agent ?? lease.agent, lease.context)
+        if ((request as ElicitRequest).params?.mode === 'url' && result.action === 'accept') {
+          lease.extendTimeout(this.config.elicitationTimeoutMs)
+        }
+        responses[key] = result
+      } finally {
+        lease.resume()
+      }
+    }
+
+    if (Object.keys(responses).length === 0) return
+    await this.tasks.update(task.taskId, responses, { signal })
+    for (const key of Object.keys(responses)) answered.add(key)
+  }
+
+  /**
+   * Poll a task until it is terminal. input_required prompts go through the
+   * same userQuestions callback; failed/cancelled task states fail the tool
+   * call. Caller abort and tool deadlines attempt tasks/cancel.
+   */
+  private async followTask(
+    taskId: string,
+    agent: Agent | undefined,
+    signal: AbortSignal,
+  ): Promise<CallToolResult> {
+    const answered = new Set<string>()
+    let terminal
+    try {
+      terminal = await this.tasks.waitFor(taskId, {
+        signal,
+        onUpdate: async task => {
+          if (task.status === 'input_required') {
+            await this.answerTaskInputs(task, answered, agent, signal)
+          }
+        },
+      })
+    } catch (error) {
+      // The wait was interrupted (caller abort/deadline) or an input could
+      // not be answered. Ask the server to cancel, best effort.
+      this.cancelTask(taskId)
+      throw error
+    }
+
+    if (terminal.status === 'completed') return terminal.result as unknown as CallToolResult
+    if (terminal.status === 'failed') {
+      throw new Error(`task ${taskId} failed: ${JSON.stringify(terminal.error)}`)
+    }
+    throw new Error(`task ${taskId} was cancelled`)
   }
 
   /**

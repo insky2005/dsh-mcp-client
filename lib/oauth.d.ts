@@ -122,6 +122,13 @@ export declare class McpOAuth {
     private update;
     private saveTokens;
     private clearTokens;
+    /**
+     * Forget every persisted part of this server's OAuth state: access and
+     * refresh tokens, dynamic client registration and discovery metadata. No
+     * network request is made; the next explicit authorization starts from a
+     * clean record, which also avoids retrying a stale client registration.
+     */
+    clearCredentials(): Promise<void>;
     private fetchFor;
     private refresh;
     /** Use a stored token or refresh it; undefined means interactive authorization is required. */

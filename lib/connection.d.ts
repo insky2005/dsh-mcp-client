@@ -174,6 +174,13 @@ export declare class McpConnection {
      */
     authorize(): Promise<'authorized' | 'pending'>;
     /**
+     * Forget saved OAuth credentials (tokens, client registration and discovery
+     * state), drop the live authenticated session, and return to the passive
+     * `authorizing` state. The next explicit authorization opens a fresh
+     * browser flow instead of reusing the cleared grant.
+     */
+    clearOAuthCredentials(): Promise<void>;
+    /**
      * Connect and list the server's tools. A successful connection installs the
      * automatic reconnect supervisor. An initial failure also enters that same
      * bounded backoff and returns an empty snapshot; the plugin's reconnected

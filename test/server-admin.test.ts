@@ -58,7 +58,7 @@ function response(): MockResponse {
 
 function harness(
   initial: Record<string, unknown> = { old: { transport: 'stdio', command: 'node' } },
-  actionLog?: { reconnect: string[]; authorize: string[] },
+  actionLog?: { reconnect: string[]; authorize: string[]; clearOAuth?: string[] },
 ) {
   let view: AdminConfigView = {
     entry: { options: { id: 'insky2005-dsh-mcp-client', name: '@insky2005/dsh-mcp-client', config: { servers: initial } } },
@@ -102,6 +102,7 @@ function harness(
     }),
     reconnect: async (serverName) => { actionLog?.reconnect.push(serverName) },
     authorize: async (serverName) => { actionLog?.authorize.push(serverName); return 'pending' },
+    clearOAuth: async (serverName) => { actionLog?.clearOAuth?.push(serverName) },
   })
   if (registered === undefined) throw new Error('admin route was not registered')
   return { api, route: registered.route, edits, dispose: () => api.dispose(), wasUnregistered: () => unregistered }
@@ -223,8 +224,8 @@ describe('server-management admin API', () => {
     }
   })
 
-  it('runs reconnect and authorize for configured servers only, with revision and duplicate checks', async () => {
-    const log = { reconnect: [] as string[], authorize: [] as string[] }
+  it('runs reconnect, authorize and logout for configured servers only, with revision and duplicate checks', async () => {
+    const log = { reconnect: [] as string[], authorize: [] as string[], clearOAuth: [] as string[] }
     const h = harness(undefined, log)
     try {
       const initial = await call(h.route, 'GET')
@@ -239,6 +240,11 @@ describe('server-management admin API', () => {
       expect(authorize.status()).toBe(200)
       expect(authorize.json()).toMatchObject({ ok: true, action: 'authorize', serverName: 'old', outcome: 'pending' })
       expect(log.authorize).toEqual(['old'])
+
+      const logout = await call(h.route, 'POST', { revision, action: 'logout', serverName: 'old' }, adminHeaders())
+      expect(logout.status()).toBe(200)
+      expect(logout.json()).toMatchObject({ ok: true, action: 'logout', serverName: 'old', outcome: 'cleared' })
+      expect(log.clearOAuth).toEqual(['old'])
 
       const unknown = await call(h.route, 'POST', { revision, action: 'reconnect', serverName: 'missing' }, adminHeaders())
       expect(unknown.status()).toBe(404)
@@ -279,6 +285,7 @@ describe('server-management admin API', () => {
       getRuntime: () => ({ old: { status: { state: 'connected', tools: 0 }, tools: [] } }),
       reconnect: () => new Promise<void>((resolve) => { release = resolve }),
       authorize: async () => { throw new Error('OAuth is not configured for this server.') },
+      clearOAuth: async () => { throw new Error('OAuth is not configured for this server.') },
     })
     try {
       const initial = await call(registered!, 'GET')
@@ -298,19 +305,20 @@ describe('server-management admin API', () => {
     }
   })
 
-  it('rejects reconnect and authorize actions while a server is disabled', async () => {
-    const log = { reconnect: [] as string[], authorize: [] as string[] }
+  it('rejects reconnect, authorize and logout actions while a server is disabled', async () => {
+    const log = { reconnect: [] as string[], authorize: [] as string[], clearOAuth: [] as string[] }
     const h = harness({ old: { transport: 'stdio', command: 'node', enabled: false } }, log)
     try {
       const initial = await call(h.route, 'GET')
       const revision = (initial.json() as { revision: string }).revision
-      for (const action of ['reconnect', 'authorize'] as const) {
+      for (const action of ['reconnect', 'authorize', 'logout'] as const) {
         const response = await call(h.route, 'POST', { revision, action, serverName: 'old' }, adminHeaders())
         expect(response.status()).toBe(400)
         expect((response.json() as { error: string }).error).toContain('disabled')
       }
       expect(log.reconnect).toEqual([])
       expect(log.authorize).toEqual([])
+      expect(log.clearOAuth).toEqual([])
       expect(h.edits).toHaveLength(0)
     } finally {
       h.dispose()

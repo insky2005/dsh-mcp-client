@@ -82,9 +82,9 @@
 - 显示每个 server 的实时连接状态（disabled / connecting / connected / reconnecting / authorizing / failed / conflict）、工具数、下一次重试时间和错误，并定时刷新
 - 展开“查看 tools”，查看该 server 的公开 tool 名（`mcp__<server>__<tool>`），并可单独启用/停用每个 tool；展开 tool 详情查看 input schema、调用超时和 task 支持，也可复制 tool 名
 - 用每个 server 卡片的启用/停用开关暂停或恢复连接（写入 `config.servers.<name>.enabled`），无需删除配置
-- 对 server 执行“重连”（被动重连，语义同 `/mcp-connector reconnect`）和 OAuth 服务器的“授权”（显式授权，语义同 `/mcp-connector auth`）；授权等待期间显示“打开授权页”链接
+- 对 server 执行“重连”（被动重连，语义同 `/mcp-connector reconnect`）和 OAuth 服务器的“授权”（显式授权，语义同 `/mcp-connector auth`）；授权等待期间显示“打开授权页”链接；OAuth server 的“退出授权”按钮经确认后清除已保存的 OAuth 凭据并回到 `authorizing`
 
-界面写入的就是 profile patch 里的 `config.servers`。浏览器通过需要登录的同源管理 API `/dsh-mcp-client/admin/servers` 读取和提交；`GET` 同时返回当前 plugin generation 的实时 `runtime`（各 server 的 `status` 和已发现 `tools`，每个 tool 带启用状态及详情）。保存调用 `configEditor.editRow`，经 Loader 的正常配置重载路径校验并重建连接。请求还会校验自定义请求头、当前配置 revision 和请求来源，避免跨站写入与过期覆盖；Host 拒绝修改时界面会提示保存失败。来源校验与 DSH 自身规则一致：带 `Origin` 时必须是当前 Host 或 Desktop 的 `dsh-app://app`，缺失 `Origin` 视为同源（路由仍要求已登录的 Peer），并拒绝 `Sec-Fetch-Site: cross-site`。DSH Desktop 页面从 `dsh-app://app` 加载，其已认证的转发器会剥离 `Origin` 后再交给 Host；此前插件只接受严格相等的 Origin，桌面版点 Authorize 会得到 `Cross-origin requests are not allowed.`，现在已兼容。`runtime` 由 `src/index.ts` 从当前连接和工具注册派生，tool 清单随 `tools/list_changed` 更新。重连和授权是同一个 JSON 路由上的 `{ revision, action: "reconnect" | "authorize", serverName }` 请求：重连直接调用该 server 的 `connection.reconnectNow()`（被动授权，不打开浏览器）；授权对启用了 `oauth` 的 streamable-http server 调用 `connection.authorize()`（显式授权，会打开浏览器），未配置 OAuth 的 server 会返回明确错误。已停用的 server 不接受 reconnect/authorize（返回 400 与明确错误）；同一 server 上并发的 action 返回 409；action 不改写配置，也不会触发插件重载。命令行 `/mcp-connector status`、`reconnect` 和 `auth` 仍然可用，并与这些界面操作使用同一套连接状态。
+界面写入的就是 profile patch 里的 `config.servers`。浏览器通过需要登录的同源管理 API `/dsh-mcp-client/admin/servers` 读取和提交；`GET` 同时返回当前 plugin generation 的实时 `runtime`（各 server 的 `status` 和已发现 `tools`，每个 tool 带启用状态及详情）。保存调用 `configEditor.editRow`，经 Loader 的正常配置重载路径校验并重建连接。请求还会校验自定义请求头、当前配置 revision 和请求来源，避免跨站写入与过期覆盖；Host 拒绝修改时界面会提示保存失败。来源校验与 DSH 自身规则一致：带 `Origin` 时必须是当前 Host 或 Desktop 的 `dsh-app://app`，缺失 `Origin` 视为同源（路由仍要求已登录的 Peer），并拒绝 `Sec-Fetch-Site: cross-site`。DSH Desktop 页面从 `dsh-app://app` 加载，其已认证的转发器会剥离 `Origin` 后再交给 Host；此前插件只接受严格相等的 Origin，桌面版点 Authorize 会得到 `Cross-origin requests are not allowed.`，现在已兼容。`runtime` 由 `src/index.ts` 从当前连接和工具注册派生，tool 清单随 `tools/list_changed` 更新。重连、授权和退出授权是同一个 JSON 路由上的 `{ revision, action: "reconnect" | "authorize" | "logout", serverName }` 请求：重连直接调用该 server 的 `connection.reconnectNow()`（被动授权，不打开浏览器）；授权对启用了 `oauth` 的 streamable-http server 调用 `connection.authorize()`（显式授权，会打开浏览器）；退出授权调用 `connection.clearOAuthCredentials()` 并返回 `outcome: "cleared"`，清除凭据且不打开浏览器。未配置 OAuth 的 server 会返回明确错误。已停用的 server 不接受这些 action（返回 400 与明确错误）；同一 server 上并发的 action 返回 409；action 不改写配置，也不会触发插件重载。命令行 `/mcp-connector status`、`reconnect`、`auth` 和 `logout` 仍然可用，并与这些界面操作使用同一套连接状态。
 
 ## 自动重连（v0.7 起）
 
@@ -158,6 +158,16 @@ token、refresh token、expiresAt、动态注册的客户端信息与 discovery 
 ```
 
 即使当前 grant 仍然有效，这条命令也会清掉旧 token 并重新走授权流程，用于重新授权或切换账号；如果授权服务已有 SSO session，浏览器可能不需要再次输入密码。启动或自动重连本身不会打开浏览器；只有已经保存的 access token / refresh token 无法使用时，status 才显示 `authorizing` 提示。执行该命令后会打开授权 URL 并等待 DSH WebServer 回调，完成后自动重连并注册工具；可反复查看 `/mcp-connector status` 确认进度。超时会回到 `failed`，可以再次执行 `/mcp-connector auth`。
+
+### `/mcp-connector logout`
+
+清除某个 server 已保存的 OAuth 授权记录：
+
+```text
+/mcp-connector logout authx-mcp
+```
+
+与 `auth` 的“强制重新授权”不同，`logout` 会删除 `ctx.credentials` 中的整条 OAuth record（access token、refresh token、expiresAt、动态客户端注册信息和 discovery 状态等），用于授权失败或想换账号时先彻底清掉旧授权。它不打开浏览器，也不修改 `config.servers`；执行后关闭当前已认证的连接并进入被动的 `authorizing` 状态，之后运行 `/mcp-connector auth <serverName>`（或管理页的“授权”）就会从 discovery / 动态注册重新开始授权。浏览器中的身份提供方登录会话（cookie）不受此操作影响；若授权页自动沿用旧账号，需要在浏览器中退出该账号或使用另一个会话。若浏览器授权等待流程仍在进行，`logout` 会返回“OAuth authorization is already in progress”错误并保持现有流程，等待成功或超时后再清理。管理页 OAuth server 的“退出授权”按钮会在内联确认后通过同一个管理 API 的 `action: "logout"` 执行，成功后同样回到 `authorizing`（无授权 URL）。
 
 ## 工具命名
 

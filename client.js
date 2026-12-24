@@ -80,6 +80,12 @@ window.__ModuleLoader__.load({
       reconnectingButton: '重连中…',
       authorizeButton: '授权',
       authorizingButton: '授权中…',
+      logoutButton: '退出授权',
+      loggingOutButton: '退出中…',
+      logoutConfirm: '退出 “{name}” 的 OAuth 授权？',
+      logoutHint: '会清除已保存的 token、refresh token 和客户端注册信息，之后可重新授权。',
+      logoutConfirmButton: '清除凭据并退出',
+      logoutComplete: '已清除 {name} 的 OAuth 凭据。请再次点击“授权”以重新登录。',
       openAuthorizationPage: '打开授权页',
       authorizeHint: '点击“授权”打开浏览器完成授权。',
       reconnected: '已重连 {name}。',
@@ -198,6 +204,12 @@ window.__ModuleLoader__.load({
       reconnectingButton: 'Reconnecting…',
       authorizeButton: 'Authorize',
       authorizingButton: 'Authorizing…',
+      logoutButton: 'Sign out',
+      loggingOutButton: 'Signing out…',
+      logoutConfirm: 'Sign out of OAuth for “{name}”?',
+      logoutHint: 'This clears saved tokens, refresh tokens, and client registration. You can authorize again afterwards.',
+      logoutConfirmButton: 'Clear credentials and sign out',
+      logoutComplete: 'Cleared OAuth credentials for {name}. Click Authorize to sign in again.',
       openAuthorizationPage: 'Open authorization page',
       authorizeHint: 'Click Authorize to open the browser and finish authorization.',
       reconnected: 'Reconnected {name}.',
@@ -772,6 +784,7 @@ select.mcp-ui-input { width:auto; min-width:150px; }
       const [saving, setSaving] = useState(false)
       const [notice, setNotice] = useState(null)
       const [pendingRemove, setPendingRemove] = useState(null)
+      const [pendingLogout, setPendingLogout] = useState(null)
       const [openTools, setOpenTools] = useState({})
       const [openToolDetails, setOpenToolDetails] = useState({})
       const [copiedTool, setCopiedTool] = useState(null)
@@ -800,12 +813,14 @@ select.mcp-ui-input { width:auto; min-width:150px; }
 
       const startAdd = useCallback(() => {
         setPendingRemove(null)
+        setPendingLogout(null)
         setNotice(null)
         setEditor({ mode: 'add', originalName: null, draft: newDraft(), errors: {} })
       }, [])
 
       const startEdit = useCallback(name => {
         setPendingRemove(null)
+        setPendingLogout(null)
         setNotice(null)
         setEditor({ mode: 'edit', originalName: name, draft: toDraft(name, servers[name]), errors: {} })
       }, [servers])
@@ -987,7 +1002,10 @@ select.mcp-ui-input { width:auto; min-width:150px; }
             setNotice({ kind: 'error', text: t('actionStale') })
             return
           }
-          if (kind === 'reconnect') {
+          if (kind === 'logout') {
+            setPendingLogout(null)
+            setNotice({ kind: 'success', text: t('logoutComplete', { name }) })
+          } else if (kind === 'reconnect') {
             setNotice({ kind: 'success', text: t('reconnected', { name }) })
           } else if (result && result.outcome === 'authorized') {
             setNotice({ kind: 'success', text: t('authorizeComplete', { name }) })
@@ -1132,6 +1150,7 @@ select.mcp-ui-input { width:auto; min-width:150px; }
             const action = pendingActions[name]
             const reconnecting = action === 'reconnect'
             const authorizing = action === 'authorize'
+            const loggingOut = action === 'logout'
             const state = status === undefined ? undefined : status.state
             const authorizationInProgress = state === 'authorizing' && typeof status.authorizationUrl === 'string'
             const authorizationUrl = authorizationInProgress && /^https?:\/\//.test(status.authorizationUrl)
@@ -1139,6 +1158,8 @@ select.mcp-ui-input { width:auto; min-width:150px; }
             const canReconnect = state === 'connected' || state === 'reconnecting' || state === 'failed'
             const canAuthorize = state === 'connected' || state === 'failed'
               || (state === 'authorizing' && !authorizationInProgress)
+            const canLogout = oauth && (state === 'connected' || state === 'failed' || state === 'reconnecting'
+              || (state === 'authorizing' && !authorizationInProgress))
             const toolsId = 'mcp-ui-tools-' + name
             return h('article', { key: name, className: 'mcp-ui-card', 'data-enabled': serverEnabled }, [
               h('div', { key: 'head', className: 'mcp-ui-card-head' }, [
@@ -1170,7 +1191,7 @@ select.mcp-ui-input { width:auto; min-width:150px; }
                     type: 'button',
                     className: 'mcp-ui-btn mcp-ui-btn-danger',
                     disabled: !writable || saving,
-                    onClick: () => { setPendingRemove(name); setNotice(null) },
+                    onClick: () => { setPendingRemove(name); setPendingLogout(null); setNotice(null) },
                   }, t('remove')),
                 ]),
               ]),
@@ -1204,6 +1225,13 @@ select.mcp-ui-input { width:auto; min-width:150px; }
                   disabled: saving || authorizing || !canAuthorize,
                   onClick: () => void runAction('authorize', name),
                 }, authorizing ? t('authorizingButton') : t('authorizeButton')) : null,
+                oauth ? h('button', {
+                  key: 'logout',
+                  type: 'button',
+                  className: 'mcp-ui-btn',
+                  disabled: saving || loggingOut || !canLogout,
+                  onClick: () => { setPendingLogout(name); setPendingRemove(null); setNotice(null) },
+                }, loggingOut ? t('loggingOutButton') : t('logoutButton')) : null,
                 oauth ? h('span', { key: 'authorize-hint', className: 'mcp-ui-hint' }, t('authorizeHint')) : null,
               ]),
               openTools[name] === true ? (tools.length === 0
@@ -1294,6 +1322,23 @@ select.mcp-ui-input { width:auto; min-width:150px; }
                   className: 'mcp-ui-btn',
                   disabled: saving,
                   onClick: () => setPendingRemove(null),
+                }, t('cancel')),
+              ]) : null,
+              pendingLogout === name ? h('div', { key: 'logout-confirm', className: 'mcp-ui-confirm' }, [
+                h('span', { key: 'text' }, [t('logoutConfirm', { name }), ' ', t('logoutHint')]),
+                h('button', {
+                  key: 'confirm',
+                  type: 'button',
+                  className: 'mcp-ui-btn mcp-ui-btn-danger',
+                  disabled: saving || loggingOut,
+                  onClick: () => { setPendingLogout(null); void runAction('logout', name) },
+                }, t('logoutConfirmButton')),
+                h('button', {
+                  key: 'cancel',
+                  type: 'button',
+                  className: 'mcp-ui-btn',
+                  disabled: saving || loggingOut,
+                  onClick: () => setPendingLogout(null),
                 }, t('cancel')),
               ]) : null,
             ])

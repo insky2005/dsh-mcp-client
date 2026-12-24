@@ -1995,6 +1995,49 @@ describe('OAuth for streamable-http', () => {
     }
   }, 30_000)
 
+  it('logs out by clearing saved OAuth credentials and allows a fresh authorization', async () => {
+    const backend = await startFakeHttpServer('modern')
+    const oauth = await startOAuthProtectedServer(backend.url)
+    const credentials = createOAuthCredentials()
+    const web = createConsentWebServer()
+    const h = createTestContext({ credentials, webServer: web.server })
+    web.attach(h)
+    try {
+      await apply(h.ctx, resolveConfig({ demo: httpConfig(oauth.mcpUrl, { oauth: { scope: 'mcp:read' } }) }))
+      await waitForStatus(h, /^demo: authorizing /m)
+      await commandText(h, 'mcp-connector', 'auth demo')
+      const firstUrl = /open (https?:\/\/\S+)/.exec(await waitForStatus(h, /open https?:\/\//))![1]!
+      await approveOAuthInBrowser(firstUrl, web)
+      await waitUntil(() => h.tools.has('mcp__demo__echo'), 5_000)
+      await waitForStatus(h, /^demo: connected, \d+ tools$/m)
+      expect(credentials.records.size).toBe(1)
+      expect(oauth.registrations()).toBe(1)
+      const previousToken = oauth.currentAccessToken()
+
+      const opensBeforeLogout = openUrlMock.mock.calls.length
+      const logout = await commandText(h, 'mcp-connector', 'logout demo')
+      expect(logout).toContain('OAuth credentials cleared for demo')
+      expect(credentials.records.size).toBe(0)
+      expect(openUrlMock.mock.calls.length).toBe(opensBeforeLogout)
+      const afterLogout = await waitForStatus(h, /^demo: authorizing /m)
+      expect(afterLogout).toContain('run /mcp-connector auth demo')
+      expect(afterLogout).not.toContain('open http')
+
+      await commandText(h, 'mcp-connector', 'auth demo')
+      const secondUrl = /open (https?:\/\/\S+)/.exec(await waitForStatus(h, /open https?:\/\//))![1]!
+      await approveOAuthInBrowser(secondUrl, web)
+      await waitUntil(() => oauth.authorizations() === 2, 5_000)
+      await waitForStatus(h, /^demo: connected, \d+ tools$/m, 5_000)
+      expect(oauth.registrations()).toBe(2)
+      expect(oauth.currentAccessToken()).not.toBe(previousToken)
+      expect(textOf(await h.invoke('mcp__demo__echo', { text: 'after-logout' }))).toBe('echo:after-logout')
+    } finally {
+      await h.dispose()
+      await oauth.close()
+      await backend.close()
+    }
+  }, 30_000)
+
   it('fails clearly and stops waiting when the OAuth authorization times out', async () => {
     const backend = await startFakeHttpServer('modern')
     const oauth = await startOAuthProtectedServer(backend.url)
@@ -2340,6 +2383,7 @@ describe('/mcp-connector command', () => {
       expect(help).toContain('status [serverName]')
       expect(help).toContain('prompt <server> [prompt] [JSON arguments]')
       expect(help).toContain('auth <serverName>')
+      expect(help).toContain('logout <serverName>')
       expect(help).toContain('reconnect <serverName>')
       expect(help).toContain('tasks [taskId | serverName fragment]')
       expect(help).toContain('task-list [serverName]')
@@ -2354,6 +2398,7 @@ describe('/mcp-connector command', () => {
       expect(detail).toContain('  - mcp__demo__add')
       expect(detail).toContain('  - mcp__demo__echo')
       await expect(commandText(h, 'mcp-connector', 'status missing')).rejects.toThrow('MCP server "missing" is not configured.')
+      await expect(commandText(h, 'mcp-connector', 'logout demo')).rejects.toThrow('OAuth is not configured for MCP server "demo".')
 
       const definition = h.commands.get('mcp-connector')!
       const unknown = await definition.handler({ rawInput: 'unknown-command', signal: new AbortController().signal } as never)
@@ -2477,6 +2522,17 @@ describe('browser server management runtime API', () => {
       const runtime = (connected.json() as { runtime: Record<string, { status: { state: string }; tools: Array<{ name: string }> }> }).runtime
       expect(runtime.demo).toMatchObject({ status: { state: 'connected' } })
       expect(runtime.demo!.tools.some(tool => tool.name === 'mcp__demo__echo')).toBe(true)
+
+      const opensBeforeLogout = openUrlMock.mock.calls.length
+      const loggedOut = await adminCall(web, 'POST', { revision, action: 'logout', serverName: 'demo' })
+      expect(loggedOut.status).toBe(200)
+      expect(loggedOut.json()).toMatchObject({ ok: true, action: 'logout', serverName: 'demo', outcome: 'cleared' })
+      expect(credentials.records.size).toBe(0)
+      expect(openUrlMock.mock.calls.length).toBe(opensBeforeLogout)
+      const afterLogout = await adminCall(web, 'GET')
+      const afterRuntime = (afterLogout.json() as { runtime: Record<string, { status: { state: string; authorizationUrl?: string } }> }).runtime
+      expect(afterRuntime.demo!.status).toMatchObject({ state: 'authorizing' })
+      expect(afterRuntime.demo!.status.authorizationUrl).toBeUndefined()
     } finally {
       await h.dispose()
       await oauth.close()

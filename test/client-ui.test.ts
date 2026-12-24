@@ -100,6 +100,13 @@ async function createHarness(initialServers: Record<string, unknown> = {
               }
               return new Response(JSON.stringify({ ok: true, action: 'authorize', serverName: body!.serverName, outcome: 'pending' }), { status: 200 })
             }
+            if (body!.action === 'logout') {
+              runtime[body!.serverName!] = {
+                status: { state: 'authorizing', lastError: `run /mcp-connector auth ${body!.serverName}` },
+                tools: current.tools,
+              }
+              return new Response(JSON.stringify({ ok: true, action: 'logout', serverName: body!.serverName, outcome: 'cleared' }), { status: 200 })
+            }
             return new Response(JSON.stringify({ ok: false, error: 'unsupported action' }), { status: 400 })
           }
           calls.push({ ops: [{ op: 'set', path: ['servers'], value: body!.servers }], revision: body!.revision })
@@ -416,6 +423,39 @@ describe('MCP server management client page', () => {
       expect(renderer!.root.findAllByType('h3')).toHaveLength(0)
       await TestRenderer.act(async () => { renderer!.unmount() })
     } finally {
+      h.restoreFetch()
+    }
+  }, 30_000)
+
+  it('confirms OAuth sign out, clears credentials, and returns the server to authorizing', async () => {
+    const h = await createHarness({
+      secure: { transport: 'streamable-http', url: 'https://example.test/mcp', headers: {}, oauth: {} },
+    }, {
+      secure: {
+        status: { state: 'connected', tools: 1 },
+        tools: [{ name: 'mcp__secure__echo', description: 'Echo text back.' }],
+      },
+    })
+    try {
+      await TestRenderer.act(async () => { h.renderer.update(React.createElement(h.component, { view: 'page' })) })
+      await clickInCard(h.renderer, 'secure', 'Sign out')
+      expect(text(h.renderer)).toContain('Sign out of OAuth for')
+      expect(h.actions).toHaveLength(0)
+
+      const confirm = buttons(h.renderer).find(button =>
+        JSON.stringify(button.children).includes('Clear credentials and sign out'))
+      expect(confirm).toBeDefined()
+      await TestRenderer.act(async () => { confirm!.props.onClick() })
+      await flush()
+      await flush()
+
+      expect(h.actions).toEqual([{ action: 'logout', serverName: 'secure', revision: 'rev-1' }])
+      expect(text(h.renderer)).toContain('Cleared OAuth credentials for secure')
+      expect(text(h.renderer)).toContain('Waiting for authorization')
+      expect(text(h.renderer)).toContain('run /mcp-connector auth secure')
+      expect(text(h.renderer)).toContain('Authorize')
+    } finally {
+      await TestRenderer.act(async () => { h.renderer.unmount() })
       h.restoreFetch()
     }
   }, 30_000)

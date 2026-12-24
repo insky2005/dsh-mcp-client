@@ -85,6 +85,8 @@ export interface ServerAdminOptions {
   reconnect(serverName: string): Promise<void>
   /** Explicit OAuth authorization (may return as soon as the browser flow is pending). */
   authorize(serverName: string): Promise<'authorized' | 'pending'>
+  /** Clear the saved OAuth grant and return the server to its passive authorizing state. */
+  clearOAuth(serverName: string): Promise<void>
   /** Optional warning logger for failed writes. */
   onWarning?(message: string): void
 }
@@ -255,12 +257,12 @@ export class ServerAdminApi {
   private async handleAction(res: ServerResponse, body: Record<string, unknown>): Promise<void> {
     const action = body.action
     const serverName = body.serverName
-    if ((action !== 'reconnect' && action !== 'authorize')
+    if ((action !== 'reconnect' && action !== 'authorize' && action !== 'logout')
       || typeof serverName !== 'string' || serverName === ''
       || body.servers !== undefined) {
       sendJson(res, 400, {
         ok: false,
-        error: 'Expected { revision, action: "reconnect" | "authorize", serverName }.',
+        error: 'Expected { revision, action: "reconnect" | "authorize" | "logout", serverName }.',
       })
       return
     }
@@ -283,9 +285,12 @@ export class ServerAdminApi {
       if (action === 'reconnect') {
         await this.options.reconnect(serverName)
         sendJson(res, 200, { ok: true, action, serverName, outcome: 'reconnected' })
-      } else {
+      } else if (action === 'authorize') {
         const outcome = await this.options.authorize(serverName)
         sendJson(res, 200, { ok: true, action, serverName, outcome })
+      } else {
+        await this.options.clearOAuth(serverName)
+        sendJson(res, 200, { ok: true, action, serverName, outcome: 'cleared' })
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)

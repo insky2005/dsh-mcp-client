@@ -62,6 +62,8 @@ export interface ServerAdminOptions {
     reconnect(serverName: string): Promise<void>;
     /** Explicit OAuth authorization (may return as soon as the browser flow is pending). */
     authorize(serverName: string): Promise<'authorized' | 'pending'>;
+    /** Clear the saved OAuth grant and return the server to its passive authorizing state. */
+    clearOAuth(serverName: string): Promise<void>;
     /** Optional warning logger for failed writes. */
     onWarning?(message: string): void;
 }

@@ -59,7 +59,7 @@ OAuth 的完整配置字段和行为见 [详细参考](docs/reference.md)。
 
 ## 可视化配置
 
-点侧边栏的 **MCP Connector** 可以直接打开管理页（与 **插件** 页里的 **MCP Connector** 配置页相同）：查看每个 server 的连接状态、展开查看 tools，执行重连或 OAuth 授权，并添加、编辑或删除 MCP servers；也可配置 stdio / Streamable HTTP、OAuth、超时和自动重连等选项。每个 server 有启用/停用开关，每个 tool 可单独启用/停用；tool 详情还能展开查看 input schema、调用超时和 task 支持信息，并可复制 tool 名。保存后插件会按新配置重新加载连接，状态页会自动刷新。
+点侧边栏的 **MCP Connector** 可以直接打开管理页（与 **插件** 页里的 **MCP Connector** 配置页相同）：查看每个 server 的连接状态、展开查看 tools，执行重连、OAuth 授权或退出授权，并添加、编辑或删除 MCP servers；也可配置 stdio / Streamable HTTP、OAuth、超时和自动重连等选项。每个 server 有启用/停用开关，每个 tool 可单独启用/停用；tool 详情还能展开查看 input schema、调用超时和 task 支持信息，并可复制 tool 名。保存后插件会按新配置重新加载连接，状态页会自动刷新。
 
 ## 快速用法
 
@@ -72,9 +72,12 @@ OAuth 的完整配置字段和行为见 [详细参考](docs/reference.md)。
 | `status [serverName]` | 查看各 server 状态；带 serverName 时列出该 server 的 tool 清单 |
 | `prompt <server> [prompt] [JSON]` | 加载 MCP prompt；只写 server 可列出 prompts |
 | `auth <serverName>` | 强制重新走一遍 OAuth 浏览器授权 |
+| `logout <serverName>` | 清除已保存的 OAuth 凭据并回到 `authorizing`（不打开浏览器） |
 | `reconnect <serverName>` | 立即被动重连；复用或刷新已有 token，不主动打开浏览器 |
 | `tasks [taskId 或 serverName 片段]` | 查看持久化的 MCP task 记录和最终结果 |
 | `task-list [serverName]` | 查询支持 `tasks/list` 的 legacy server 任务列表 |
+
+`logout` 会清除该 OAuth server 在本机保存的 token、refresh token、动态客户端注册和 discovery 状态，并回到需要重新授权的 `authorizing` 状态；之后用 `auth` 或管理页的“授权”即可重新登录。
 
 连接失败会按 `reconnect` 策略退避重试，初次连接失败也相同。重试耗尽后可用 `/mcp-connector reconnect <serverName>` 手动重试。URL elicitation 会在 `userQuestions` 中询问是否打开链接，并在等待服务器确认时提供重新打开或取消工具调用的选项。
 

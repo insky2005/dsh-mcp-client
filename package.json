@@ -1,6 +1,6 @@
 {
   "name": "@insky2005/dsh-mcp-client",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "A DSH MCP connector that bridges external MCP servers into DSH tools, resources, prompts, elicitation, subscriptions, tasks, reconnect and OAuth.",
   "type": "module",
   "license": "MIT",
@@ -23,7 +23,8 @@
     "CHANGELOG.md",
     "LICENSE",
     "docs/reference.md",
-    "docs/adr/0001-tasks-extension.md"
+    "docs/adr/0001-tasks-extension.md",
+    "docs/releasing.md"
   ],
   "engines": {
     "dsh": "^0.3.0-rc.4"

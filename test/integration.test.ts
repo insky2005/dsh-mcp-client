@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { Socket } from 'node:net'
+import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apply, publicToolName } from '../src/index.js'
@@ -10,6 +11,7 @@ import type { TaskRecord } from '../src/task-store.js'
 import { startOAuthProtectedServer, type FakeOAuthServer } from './oauth-server.js'
 import { InMemoryTaskStore } from '@modelcontextprotocol/server/ext/tasks'
 import type { UrlConsentRoute, UrlConsentWebServer } from '../src/url-consent.js'
+import { SERVER_ADMIN_PATH } from '../src/server-admin.js'
 import {
   FAKE_PROMPT_NAMES,
   FAKE_RESOURCE_TEMPLATE,
@@ -2359,6 +2361,126 @@ describe('/mcp-connector command', () => {
       expect(unknown.kind === 'error' ? unknown.text : '').toContain('Unknown subcommand "unknown-command"')
     } finally {
       await h.dispose()
+    }
+  }, 30_000)
+})
+
+describe('browser server management runtime API', () => {
+  async function adminCall(
+    web: FakeConsentWebServer,
+    method: 'GET' | 'POST',
+    body?: unknown,
+  ): Promise<{ status: number; json: () => unknown }> {
+    const route = web.routes.find(item => item.path === SERVER_ADMIN_PATH)
+    if (route === undefined) throw new Error('admin route was not registered')
+    const request = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))])
+    Object.assign(request, {
+      method,
+      headers: {
+        host: '127.0.0.1:4321',
+        origin: 'http://127.0.0.1:4321',
+        'content-type': 'application/json',
+        'x-dsh-mcp-client-admin': '1',
+      },
+    })
+    let status = 200
+    let responseBody = ''
+    const response = {
+      headersSent: false,
+      set statusCode(value: number) { status = value },
+      get statusCode() { return status },
+      setHeader() {},
+      writeHead(value: number) { status = value },
+      end(chunk?: string) {
+        if (chunk !== undefined) responseBody += chunk
+        ;(this as unknown as { headersSent: boolean }).headersSent = true
+      },
+    } as unknown as ServerResponse
+    await (route.handler as unknown as (req: IncomingMessage, res: ServerResponse) => Promise<void>)(request, response)
+    return { status, json: () => JSON.parse(responseBody) as unknown }
+  }
+
+  it('shows real status and registered tools, follows list changes, and reconnects the named server', async () => {
+    const config = stdioConfig('modern')
+    config.args = [FAKE, 'modern', 'list-changed']
+    const web = createConsentWebServer()
+    const h = createTestContext({
+      webServer: web.server,
+      configEditor: { configuration: () => [], async editRow() {} },
+    })
+    try {
+      await apply(h.ctx, resolveConfig({ demo: config }))
+      const listed = await adminCall(web, 'GET')
+      expect(listed.status).toBe(200)
+      const getRuntime = () => (listed.json() as {
+        runtime: Record<string, { status: { state: string; tools: number }; tools: Array<{ name: string; description: string }> }>
+      }).runtime
+      expect(getRuntime().demo!.status).toMatchObject({ state: 'connected' })
+      expect(getRuntime().demo!.tools.some(tool =>
+        tool.name === 'mcp__demo__echo' && tool.description.includes('Echo'))).toBe(true)
+      const before = textOf(await h.invoke('mcp__demo__pid'))
+
+      await h.invoke('mcp__demo__mutate_tools')
+      await waitUntil(() => h.tools.has('mcp__demo__dynamic_tool'), 3_000)
+      const afterChange = await adminCall(web, 'GET')
+      expect((afterChange.json() as { runtime: Record<string, { tools: Array<{ name: string }> }> })
+        .runtime.demo!.tools.some(tool => tool.name === 'mcp__demo__dynamic_tool')).toBe(true)
+
+      const revision = (afterChange.json() as { revision: string }).revision
+      const reconnect = await adminCall(web, 'POST', { revision, action: 'reconnect', serverName: 'demo' })
+      expect(reconnect.status).toBe(200)
+      expect(reconnect.json()).toMatchObject({ ok: true, outcome: 'reconnected' })
+      const after = textOf(await h.invoke('mcp__demo__pid'))
+      expect(after).not.toBe(before)
+      expect(await statusText(h)).toMatch(/^demo: connected, \d+ tools$/m)
+
+      const invalid = await adminCall(web, 'POST', { revision, action: 'authorize', serverName: 'demo' })
+      expect(invalid.status).toBe(400)
+      expect((invalid.json() as { error: string }).error).toContain('OAuth is not configured')
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
+  it('starts OAuth from the admin action, reports pending, and connects after the browser callback', async () => {
+    const backend = await startFakeHttpServer('modern')
+    const oauth = await startOAuthProtectedServer(backend.url)
+    const credentials = createOAuthCredentials()
+    const web = createConsentWebServer()
+    const h = createTestContext({
+      credentials,
+      webServer: web.server,
+      configEditor: { configuration: () => [], async editRow() {} },
+    })
+    web.attach(h)
+    try {
+      await apply(h.ctx, resolveConfig({
+        demo: httpConfig(oauth.mcpUrl, { oauth: { scope: 'mcp:read' } }),
+      }))
+      await waitForStatus(h, /^demo: authorizing /m)
+      const initial = await adminCall(web, 'GET')
+      expect(initial.status).toBe(200)
+      expect((initial.json() as { runtime: { demo: { status: { state: string } } } })
+        .runtime.demo.status.state).toBe('authorizing')
+      const revision = (initial.json() as { revision: string }).revision
+
+      const started = await adminCall(web, 'POST', { revision, action: 'authorize', serverName: 'demo' })
+      expect(started.status).toBe(200)
+      expect(started.json()).toMatchObject({ ok: true, action: 'authorize', serverName: 'demo', outcome: 'pending' })
+      const open = await waitForStatus(h, /open https?:\/\//)
+      const authorizationUrl = /open (https?:\/\/\S+)/.exec(open)![1]!
+      expect(openUrlMock).toHaveBeenCalledWith(authorizationUrl)
+      await approveOAuthInBrowser(authorizationUrl, web)
+      await waitUntil(() => h.tools.has('mcp__demo__echo'), 5_000)
+
+      const connected = await adminCall(web, 'GET')
+      const runtime = (connected.json() as { runtime: Record<string, { status: { state: string }; tools: Array<{ name: string }> }> }).runtime
+      expect(runtime.demo).toMatchObject({ status: { state: 'connected' } })
+      expect(runtime.demo!.tools.some(tool => tool.name === 'mcp__demo__echo')).toBe(true)
+    } finally {
+      await h.dispose()
+      await oauth.close()
+      await backend.close()
     }
   }, 30_000)
 })

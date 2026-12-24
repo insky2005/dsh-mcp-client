@@ -31,6 +31,8 @@ export interface TestContextOptions {
   storageDomain?: unknown
   /** Optional fake DSH credentials provider (references and OAuth records). */
   credentials?: unknown
+  /** Optional fake DSH config editor used by the browser management API. */
+  configEditor?: unknown
 }
 
 export interface TestContext {
@@ -87,6 +89,7 @@ export function createTestContext(options: TestContextOptions = {}): TestContext
     if (name === 'webServer') return options.webServer
     if (name === 'storageDomain') return options.storageDomain
     if (name === 'credentials') return options.credentials
+    if (name === 'configEditor') return options.configEditor
     return undefined
   }
 

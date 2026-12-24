@@ -8,6 +8,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { ServerState } from './status.js'
 
 /** Shared with client.js; same-origin authenticated route. */
 export const SERVER_ADMIN_PATH = '/dsh-mcp-client/admin/servers'
@@ -26,6 +27,18 @@ export interface AdminConfigView {
   entry: AdminConfigEntry
   inherited: Record<string, unknown>
   override: Record<string, unknown>
+}
+
+/** One registered tool as shown by the management page. */
+export interface ServerAdminTool {
+  name: string
+  description: string
+}
+
+/** Live connection state and the tools this plugin currently exposes for a server. */
+export interface ServerAdminRuntime {
+  status: ServerState
+  tools: readonly ServerAdminTool[]
 }
 
 /** Minimal face of `ctx.get('configEditor')` needed here. */
@@ -55,6 +68,12 @@ export interface ServerAdminOptions {
   packageName: string
   /** Current resolved servers, from this plugin's active config. */
   getServers(): Record<string, unknown>
+  /** Live state of the current plugin generation, keyed by serverName. */
+  getRuntime(): Record<string, ServerAdminRuntime>
+  /** Immediately retry one live connection without starting browser authorization. */
+  reconnect(serverName: string): Promise<void>
+  /** Explicit OAuth authorization (may return as soon as the browser flow is pending). */
+  authorize(serverName: string): Promise<'authorized' | 'pending'>
   /** Optional warning logger for failed writes. */
   onWarning?(message: string): void
 }
@@ -106,6 +125,7 @@ function sameOrigin(req: IncomingMessage): boolean {
 export class ServerAdminApi {
   private readonly revision = `rev-${randomUUID()}`
   private readonly unregister: () => void
+  private readonly activeActions = new Set<string>()
   private mutating = false
   private disposed = false
 
@@ -132,7 +152,11 @@ export class ServerAdminApi {
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
       if (req.method === 'GET') {
-        sendJson(res, 200, { revision: this.revision, servers: this.options.getServers() })
+        sendJson(res, 200, {
+          revision: this.revision,
+          servers: this.options.getServers(),
+          runtime: this.options.getRuntime(),
+        })
         return
       }
       if (req.method !== 'POST') {
@@ -161,12 +185,20 @@ export class ServerAdminApi {
         sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) })
         return
       }
-      if (!isRecord(body) || typeof body.revision !== 'string' || !isRecord(body.servers)) {
-        sendJson(res, 400, { ok: false, error: 'Expected { revision, servers }.' })
+      if (!isRecord(body) || typeof body.revision !== 'string') {
+        sendJson(res, 400, { ok: false, error: 'Expected { revision, servers } or { revision, action, serverName }.' })
         return
       }
       if (body.revision !== this.revision) {
         sendJson(res, 409, { ok: false, error: 'The configuration has changed; reload the server list.', revision: this.revision })
+        return
+      }
+      if (body.action !== undefined) {
+        await this.handleAction(res, body)
+        return
+      }
+      if (!isRecord(body.servers)) {
+        sendJson(res, 400, { ok: false, error: 'Expected { revision, servers }.' })
         return
       }
 
@@ -197,6 +229,45 @@ export class ServerAdminApi {
     } catch (error) {
       this.options.onWarning?.(`mcp-client: server management request failed: ${error instanceof Error ? error.message : String(error)}`)
       sendJson(res, 500, { ok: false, error: 'The server management request failed.' })
+    }
+  }
+
+  private async handleAction(res: ServerResponse, body: Record<string, unknown>): Promise<void> {
+    const action = body.action
+    const serverName = body.serverName
+    if ((action !== 'reconnect' && action !== 'authorize')
+      || typeof serverName !== 'string' || serverName === ''
+      || body.servers !== undefined) {
+      sendJson(res, 400, {
+        ok: false,
+        error: 'Expected { revision, action: "reconnect" | "authorize", serverName }.',
+      })
+      return
+    }
+    if (!Object.hasOwn(this.options.getServers(), serverName)) {
+      sendJson(res, 404, { ok: false, error: `MCP server ${JSON.stringify(serverName)} is not configured.` })
+      return
+    }
+    if (this.activeActions.has(serverName)) {
+      sendJson(res, 409, { ok: false, error: `An action is already in progress for server ${JSON.stringify(serverName)}.` })
+      return
+    }
+
+    this.activeActions.add(serverName)
+    try {
+      if (action === 'reconnect') {
+        await this.options.reconnect(serverName)
+        sendJson(res, 200, { ok: true, action, serverName, outcome: 'reconnected' })
+      } else {
+        const outcome = await this.options.authorize(serverName)
+        sendJson(res, 200, { ok: true, action, serverName, outcome })
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.options.onWarning?.(`mcp-client: ${action} for "${serverName}" failed: ${message}`)
+      sendJson(res, 400, { ok: false, error: message })
+    } finally {
+      this.activeActions.delete(serverName)
     }
   }
 }

@@ -57,7 +57,7 @@ OAuth 的完整配置字段和行为见 [详细参考](docs/reference.md)。
 
 ## 可视化配置
 
-在 **插件** 页打开 **MCP Connector**，进入它的配置页，可以添加、编辑或删除 MCP servers，并配置 stdio / Streamable HTTP、OAuth、超时和自动重连等选项。保存后插件会按新配置重新加载连接。
+在 **插件** 页打开 **MCP Connector**，进入它的配置页，可以查看每个 server 的连接状态、展开查看已注册的 tools，执行重连或 OAuth 授权，并添加、编辑或删除 MCP servers；也可配置 stdio / Streamable HTTP、OAuth、超时和自动重连等选项。保存后插件会按新配置重新加载连接，状态页会自动刷新。
 
 ## 快速用法
 

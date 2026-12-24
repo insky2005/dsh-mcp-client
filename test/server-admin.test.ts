@@ -56,7 +56,10 @@ function response(): MockResponse {
   }
 }
 
-function harness(initial: Record<string, unknown> = { old: { transport: 'stdio', command: 'node' } }) {
+function harness(
+  initial: Record<string, unknown> = { old: { transport: 'stdio', command: 'node' } },
+  actionLog?: { reconnect: string[]; authorize: string[] },
+) {
   let view: AdminConfigView = {
     entry: { options: { id: 'insky2005-dsh-mcp-client', name: '@insky2005/dsh-mcp-client', config: { servers: initial } } },
     inherited: {},
@@ -84,6 +87,14 @@ function harness(initial: Record<string, unknown> = { old: { transport: 'stdio',
     configEditor: editor,
     packageName: '@insky2005/dsh-mcp-client',
     getServers: () => (view.entry.options?.config as { servers: Record<string, unknown> } | undefined)?.servers ?? initial,
+    getRuntime: () => ({
+      old: { status: { state: 'connected', tools: 2 }, tools: [
+        { name: 'mcp__old__echo', description: 'Echo text.' },
+        { name: 'mcp__old__second', description: '' },
+      ] },
+    }),
+    reconnect: async (serverName) => { actionLog?.reconnect.push(serverName) },
+    authorize: async (serverName) => { actionLog?.authorize.push(serverName); return 'pending' },
   })
   if (registered === undefined) throw new Error('admin route was not registered')
   return { api, route: registered.route, edits, dispose: () => api.dispose(), wasUnregistered: () => unregistered }
@@ -114,6 +125,12 @@ describe('server-management admin API', () => {
       const got = await call(h.route, 'GET')
       expect(got.status()).toBe(200)
       expect(got.json()).toMatchObject({ servers: { old: { command: 'node' } } })
+      expect((got.json() as { runtime: unknown }).runtime).toMatchObject({
+        old: { status: { state: 'connected', tools: 2 }, tools: [
+          { name: 'mcp__old__echo', description: 'Echo text.' },
+          { name: 'mcp__old__second', description: '' },
+        ] },
+      })
       expect(typeof (got.json() as { revision: string }).revision).toBe('string')
       h.dispose()
       expect(h.wasUnregistered()).toBe(true)
@@ -159,6 +176,81 @@ describe('server-management admin API', () => {
       expect(h.edits).toHaveLength(0)
     } finally {
       h.dispose()
+    }
+  })
+
+  it('runs reconnect and authorize for configured servers only, with revision and duplicate checks', async () => {
+    const log = { reconnect: [] as string[], authorize: [] as string[] }
+    const h = harness(undefined, log)
+    try {
+      const initial = await call(h.route, 'GET')
+      const revision = (initial.json() as { revision: string }).revision
+      const reconnect = await call(h.route, 'POST', { revision, action: 'reconnect', serverName: 'old' }, adminHeaders())
+      expect(reconnect.status()).toBe(200)
+      expect(reconnect.json()).toMatchObject({ ok: true, action: 'reconnect', serverName: 'old' })
+      expect(h.edits).toHaveLength(0)
+      expect(log.reconnect).toEqual(['old'])
+
+      const authorize = await call(h.route, 'POST', { revision, action: 'authorize', serverName: 'old' }, adminHeaders())
+      expect(authorize.status()).toBe(200)
+      expect(authorize.json()).toMatchObject({ ok: true, action: 'authorize', serverName: 'old', outcome: 'pending' })
+      expect(log.authorize).toEqual(['old'])
+
+      const unknown = await call(h.route, 'POST', { revision, action: 'reconnect', serverName: 'missing' }, adminHeaders())
+      expect(unknown.status()).toBe(404)
+      const invalid = await call(h.route, 'POST', { revision, action: 'restart', serverName: 'old' }, adminHeaders())
+      expect(invalid.status()).toBe(400)
+      const mixed = await call(h.route, 'POST', { revision, action: 'reconnect', serverName: 'old', servers: {} }, adminHeaders())
+      expect(mixed.status()).toBe(400)
+      const stale = await call(h.route, 'POST', { revision: 'old', action: 'reconnect', serverName: 'old' }, adminHeaders())
+      expect(stale.status()).toBe(409)
+      const format = await call(h.route, 'POST', { revision, action: 'reconnect', serverName: 'old' },
+        adminHeaders({ 'content-type': 'text/plain' }))
+      expect(format.status()).toBe(415)
+      const crossOrigin = await call(h.route, 'POST', { revision, action: 'reconnect', serverName: 'old' },
+        adminHeaders({ origin: 'http://evil.example' }))
+      expect(crossOrigin.status()).toBe(403)
+      expect(h.edits).toHaveLength(0)
+    } finally {
+      h.dispose()
+    }
+  })
+
+  it('serializes actions per server and returns action failures as JSON errors', async () => {
+    let release: (() => void) | undefined
+    let view: AdminConfigView = {
+      entry: { options: { id: 'insky2005-dsh-mcp-client', name: '@insky2005/dsh-mcp-client', config: { servers: { old: {} } } } },
+      inherited: {},
+      override: {},
+    }
+    let registered: ServerAdminRoute | undefined
+    const api = new ServerAdminApi({
+      webServer: { register(route) { registered = route; return () => {} } },
+      configEditor: {
+        configuration: () => [view],
+        async editRow() {},
+      },
+      packageName: '@insky2005/dsh-mcp-client',
+      getServers: () => ({ old: {} }),
+      getRuntime: () => ({ old: { status: { state: 'connected', tools: 0 }, tools: [] } }),
+      reconnect: () => new Promise<void>((resolve) => { release = resolve }),
+      authorize: async () => { throw new Error('OAuth is not configured for this server.') },
+    })
+    try {
+      const initial = await call(registered!, 'GET')
+      const revision = (initial.json() as { revision: string }).revision
+      const first = call(registered!, 'POST', { revision, action: 'reconnect', serverName: 'old' }, adminHeaders())
+      await new Promise(resolve => setTimeout(resolve, 0))
+      const duplicate = await call(registered!, 'POST', { revision, action: 'reconnect', serverName: 'old' }, adminHeaders())
+      expect(duplicate.status()).toBe(409)
+      release!()
+      expect((await first).status()).toBe(200)
+
+      const failed = await call(registered!, 'POST', { revision, action: 'authorize', serverName: 'old' }, adminHeaders())
+      expect(failed.status()).toBe(400)
+      expect(failed.json()).toEqual({ ok: false, error: 'OAuth is not configured for this server.' })
+    } finally {
+      api.dispose()
     }
   })
 })

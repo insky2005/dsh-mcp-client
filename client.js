@@ -23,9 +23,9 @@ window.__ModuleLoader__.load({
     }
 
     const zh = {
-      summary: '添加、编辑或移除 MCP 服务器。',
+      summary: '查看 MCP 服务器状态与 tools，并管理服务器。',
       title: 'MCP 服务器',
-      description: '添加、编辑或移除外部 MCP 服务器。保存后更新插件配置并重新加载连接。',
+      description: '查看 MCP 服务器的连接状态和 tools，重连或授权，也可以添加、编辑或移除 server。',
       add: '添加服务器',
       count: '已配置 {count} 台服务器',
       emptyTitle: '还没有配置 MCP 服务器。',
@@ -35,6 +35,29 @@ window.__ModuleLoader__.load({
       readOnly: '当前配置为只读，不能保存更改。',
       edit: '编辑',
       remove: '移除',
+      viewTools: '查看 tools',
+      hideTools: '收起 tools',
+      toolsTitle: '已注册的 tools',
+      toolsEmpty: '当前没有注册的 tools。',
+      statusConnected: '已连接',
+      statusConnecting: '连接中',
+      statusReconnecting: '重连中（第 {attempt}/{maxAttempts} 次）',
+      statusAuthorizing: '等待授权',
+      statusFailed: '连接失败',
+      statusConflict: '冲突',
+      toolsCount: '{count} 个 tools',
+      nextRetry: '下次重试：{time}',
+      reconnectButton: '重连',
+      reconnectingButton: '重连中…',
+      authorizeButton: '授权',
+      authorizingButton: '授权中…',
+      openAuthorizationPage: '打开授权页',
+      authorizeHint: '点击“授权”打开浏览器完成授权。',
+      reconnected: '已重连 {name}。',
+      authorizeComplete: '{name} 授权完成。',
+      authorizePending: '已打开 {name} 的授权页，请在浏览器中完成授权。状态会自动更新。',
+      actionFailed: '操作失败：{error}',
+      actionStale: '配置已更新，请重新查看 server 后再试。',
       removeConfirm: '移除 “{name}”？',
       removeHint: '保存后，这台服务器的连接和工具会被卸载。',
       cancel: '取消',
@@ -90,9 +113,9 @@ window.__ModuleLoader__.load({
     }
 
     const en = {
-      summary: 'Add, edit, or remove MCP servers.',
+      summary: 'View MCP server status and tools, and manage servers.',
       title: 'MCP servers',
-      description: 'Add, edit, or remove external MCP servers. Saving updates the plugin configuration and reloads its connections.',
+      description: 'View connection status and tools, reconnect or authorize servers, and add, edit, or remove MCP servers.',
       add: 'Add server',
       count: 'Configured servers: {count}',
       emptyTitle: 'No MCP servers configured.',
@@ -102,6 +125,29 @@ window.__ModuleLoader__.load({
       readOnly: 'This configuration is read-only. Changes cannot be saved.',
       edit: 'Edit',
       remove: 'Remove',
+      viewTools: 'View tools',
+      hideTools: 'Hide tools',
+      toolsTitle: 'Registered tools',
+      toolsEmpty: 'No tools are currently registered.',
+      statusConnected: 'Connected',
+      statusConnecting: 'Connecting',
+      statusReconnecting: 'Reconnecting (attempt {attempt}/{maxAttempts})',
+      statusAuthorizing: 'Waiting for authorization',
+      statusFailed: 'Connection failed',
+      statusConflict: 'Conflict',
+      toolsCount: '{count} tools',
+      nextRetry: 'Next retry: {time}',
+      reconnectButton: 'Reconnect',
+      reconnectingButton: 'Reconnecting…',
+      authorizeButton: 'Authorize',
+      authorizingButton: 'Authorizing…',
+      openAuthorizationPage: 'Open authorization page',
+      authorizeHint: 'Click Authorize to open the browser and finish authorization.',
+      reconnected: 'Reconnected {name}.',
+      authorizeComplete: '{name} authorization complete.',
+      authorizePending: 'Opened the authorization page for {name}. Finish in the browser; status updates automatically.',
+      actionFailed: 'Action failed: {error}',
+      actionStale: 'The configuration changed. Review the server list and try again.',
       removeConfirm: 'Remove “{name}”?',
       removeHint: 'Saving removes this server connection and unloads its tools.',
       cancel: 'Cancel',
@@ -409,6 +455,26 @@ window.__ModuleLoader__.load({
 .mcp-ui-badge-accent { color:var(--dsw-alias-brand-primary); border-color:color-mix(in srgb, var(--dsw-alias-brand-primary) 35%, var(--dsw-alias-border-l3)); }
 .mcp-ui-actions { display:flex; gap:6px; margin-left:auto; }
 .mcp-ui-target { margin:0; color:var(--dsw-alias-label-secondary); font-size:12.5px; line-height:18px; overflow-wrap:anywhere; }
+.mcp-ui-status-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; color:var(--dsw-alias-label-secondary); font-size:12px; line-height:17px; }
+.mcp-ui-status-dot { width:7px; height:7px; border-radius:50%; background:var(--dsw-alias-label-tertiary); flex:none; }
+.mcp-ui-status-row[data-state=connected] .mcp-ui-status-dot { background:var(--dsw-alias-state-success-primary); }
+.mcp-ui-status-row[data-state=connected] .mcp-ui-status-label { color:var(--dsw-alias-state-success-primary); }
+.mcp-ui-status-row[data-state=reconnecting] .mcp-ui-status-dot,
+.mcp-ui-status-row[data-state=authorizing] .mcp-ui-status-dot { background:var(--dsw-alias-brand-primary); }
+.mcp-ui-status-row[data-state=failed] .mcp-ui-status-dot,
+.mcp-ui-status-row[data-state=conflict] .mcp-ui-status-dot { background:var(--dsw-alias-state-error-primary); }
+.mcp-ui-status-row[data-state=failed] .mcp-ui-status-label,
+.mcp-ui-status-row[data-state=conflict] .mcp-ui-status-label { color:var(--dsw-alias-state-error-primary); }
+.mcp-ui-status-label { font-weight:500; }
+.mcp-ui-status-detail { margin:0; color:var(--dsw-alias-label-tertiary); font-size:11.5px; line-height:17px; overflow-wrap:anywhere; }
+.mcp-ui-status-detail[data-kind=error] { color:var(--dsw-alias-state-error-primary); }
+.mcp-ui-link { color:var(--dsw-alias-brand-primary); text-decoration:underline; overflow-wrap:anywhere; }
+.mcp-ui-tool-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.mcp-ui-tool-list { display:flex; flex-direction:column; gap:6px; margin:0; padding:8px 10px; list-style:none; border:.5px solid var(--dsw-alias-border-l2); border-radius:8px; background:var(--dsw-alias-bg-layer-2); }
+.mcp-ui-tool-item { display:flex; flex-direction:column; gap:2px; min-width:0; }
+.mcp-ui-tool-name { font-family:var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size:12px; color:var(--dsw-alias-label-primary); overflow-wrap:anywhere; }
+.mcp-ui-tool-desc { margin:0; color:var(--dsw-alias-label-secondary); font-size:11.5px; line-height:17px; overflow-wrap:anywhere; white-space:pre-wrap; }
+.mcp-ui-tool-empty { margin:0; color:var(--dsw-alias-label-tertiary); font-size:12px; }
 .mcp-ui-confirm { border-top:.5px solid var(--dsw-alias-border-l2); margin-top:4px; padding-top:8px; display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:12.5px; }
 .mcp-ui-confirm > span:first-child { flex:1 1 220px; }
 .mcp-ui-empty { border:.5px dashed var(--dsw-alias-border-l3); border-radius:10px; padding:28px 16px; color:var(--dsw-alias-label-secondary); display:flex; flex-direction:column; align-items:center; gap:6px; text-align:center; }
@@ -475,7 +541,7 @@ select.mcp-ui-input { width:auto; min-width:150px; }
     function createRemoteConfigForm() {
       let snapshot = {
         status: 'loading', writable: true, revision: undefined,
-        user: undefined, value: undefined, base: undefined, error: undefined,
+        user: undefined, value: undefined, base: undefined, error: undefined, runtime: {},
       }
       const listeners = new Set()
       let disposed = false
@@ -500,6 +566,7 @@ select.mcp-ui-input { width:auto; min-width:150px; }
         snapshot = {
           status: 'ready', writable: true, revision: data.revision,
           user: { servers: data.servers }, value: { servers: data.servers }, base: undefined, error: undefined,
+          runtime: isRecord(data.runtime) ? data.runtime : {},
         }
         notify()
       }
@@ -569,6 +636,32 @@ select.mcp-ui-input { width:auto; min-width:150px; }
         return true
       }
 
+      async function act(action, serverName) {
+        let response
+        try {
+          response = await fetch(SERVER_ADMIN_PATH, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', 'X-Dsh-Mcp-Client-Admin': '1' },
+            body: JSON.stringify({ revision: snapshot.revision, action, serverName }),
+          })
+        } catch (error) {
+          await load(2)
+          throw error
+        }
+        let data
+        try { data = await response.json() } catch { data = undefined }
+        if (response.status === 409) {
+          await load(2)
+          return { stale: true }
+        }
+        if (!response.ok) {
+          throw new Error(isRecord(data) && typeof data.error === 'string' ? data.error : `HTTP ${response.status}`)
+        }
+        await load(2)
+        return isRecord(data) ? data : { ok: true }
+      }
+
       void load()
       return {
         getSnapshot: () => snapshot,
@@ -577,6 +670,7 @@ select.mcp-ui-input { width:auto; min-width:150px; }
           return () => { listeners.delete(listener) }
         },
         mutate,
+        act,
         refresh: () => load(1),
         dispose() { disposed = true; listeners.clear() },
       }
@@ -590,6 +684,8 @@ select.mcp-ui-input { width:auto; min-width:150px; }
       const [saving, setSaving] = useState(false)
       const [notice, setNotice] = useState(null)
       const [pendingRemove, setPendingRemove] = useState(null)
+      const [openTools, setOpenTools] = useState({})
+      const [pendingActions, setPendingActions] = useState({})
 
       useEffect(() => {
         const sync = () => setSnapshot(configForm.getSnapshot())
@@ -600,6 +696,17 @@ select.mcp-ui-input { width:auto; min-width:150px; }
       const servers = readServers(snapshot)
       const entries = Object.entries(servers).sort(([left], [right]) => left.localeCompare(right))
       const writable = snapshot.writable === true && snapshot.status === 'ready'
+      const runtime = isRecord(snapshot.runtime) ? snapshot.runtime : {}
+
+      // Connection state changes outside the page (a dropped connection,
+      // background reconnect attempts, an OAuth callback, list changes).
+      // Poll the same-origin read API while the page is visible so those
+      // states and the registered tool list stay current without a reload.
+      useEffect(() => {
+        if (props.view !== 'page' || snapshot.status !== 'ready') return
+        const timer = setInterval(() => { void configForm.refresh() }, 3000)
+        return () => clearInterval(timer)
+      }, [configForm, props.view, snapshot.status])
 
       const startAdd = useCallback(() => {
         setPendingRemove(null)
@@ -680,6 +787,75 @@ select.mcp-ui-input { width:auto; min-width:150px; }
         }
       }, [configForm, editor, saving, servers, snapshot.revision, t, writable])
 
+      const toggleTools = useCallback(name => {
+        setOpenTools(previous => ({ ...previous, [name]: !previous[name] }))
+      }, [])
+
+      const runAction = useCallback(async (kind, name) => {
+        if (saving || pendingActions[name]) return
+        setPendingActions(previous => ({ ...previous, [name]: kind }))
+        setNotice(null)
+        try {
+          const result = await configForm.act(kind, name)
+          if (result && result.stale) {
+            setNotice({ kind: 'error', text: t('actionStale') })
+            return
+          }
+          if (kind === 'reconnect') {
+            setNotice({ kind: 'success', text: t('reconnected', { name }) })
+          } else if (result && result.outcome === 'authorized') {
+            setNotice({ kind: 'success', text: t('authorizeComplete', { name }) })
+          } else {
+            setNotice({ kind: 'success', text: t('authorizePending', { name }) })
+          }
+        } catch (error) {
+          setNotice({ kind: 'error', text: t('actionFailed', { error: String(error && error.message ? error.message : error) }) })
+        } finally {
+          setPendingActions(previous => {
+            const next = { ...previous }
+            delete next[name]
+            return next
+          })
+        }
+      }, [configForm, pendingActions, saving, snapshot.revision, t])
+
+      function statusLabel(status) {
+        switch (status.state) {
+          case 'connected': return t('statusConnected')
+          case 'connecting': return t('statusConnecting')
+          case 'reconnecting': return t('statusReconnecting', { attempt: status.attempt, maxAttempts: status.maxAttempts })
+          case 'authorizing': return t('statusAuthorizing')
+          case 'failed': return t('statusFailed')
+          case 'conflict': return t('statusConflict')
+          default: return String(status.state)
+        }
+      }
+
+      function statusDetails(status, authorizationUrl) {
+        if (status.state === 'reconnecting') {
+          return [
+            status.lastError === undefined ? null : h('p', { key: 'error', className: 'mcp-ui-status-detail', 'data-kind': 'error' }, status.lastError),
+            status.nextRetryAt === undefined ? null : h('p', { key: 'retry', className: 'mcp-ui-status-detail' },
+              t('nextRetry', { time: new Date(status.nextRetryAt).toLocaleTimeString() })),
+          ]
+        }
+        if (status.state === 'authorizing') {
+          return [
+            authorizationUrl === undefined ? null : h('p', { key: 'link', className: 'mcp-ui-status-detail' }, [
+              h('a', { key: 'a', className: 'mcp-ui-link', href: authorizationUrl, target: '_blank', rel: 'noreferrer' }, t('openAuthorizationPage')),
+            ]),
+            status.lastError === undefined ? null : h('p', { key: 'error', className: 'mcp-ui-status-detail' }, status.lastError),
+          ]
+        }
+        if (status.state === 'failed') {
+          return [status.error === undefined ? null : h('p', { key: 'error', className: 'mcp-ui-status-detail', 'data-kind': 'error' }, status.error)]
+        }
+        if (status.state === 'conflict') {
+          return [status.message === undefined ? null : h('p', { key: 'message', className: 'mcp-ui-status-detail', 'data-kind': 'error' }, status.message)]
+        }
+        return []
+      }
+
       if (props.view === 'summary') {
         return h('span', null, t('summary'))
       }
@@ -742,6 +918,22 @@ select.mcp-ui-input { width:auto; min-width:150px; }
         : h('div', { key: 'list', className: 'mcp-ui-list' }, entries.map(([name, server]) => {
             const transport = isRecord(server) && server.transport === 'streamable-http' ? 'http' : 'stdio'
             const oauth = isRecord(server) && isRecord(server.oauth)
+            const runtimeEntry = isRecord(runtime[name]) ? runtime[name] : undefined
+            const status = runtimeEntry !== undefined && isRecord(runtimeEntry.status) ? runtimeEntry.status : undefined
+            const tools = runtimeEntry !== undefined && Array.isArray(runtimeEntry.tools)
+              ? runtimeEntry.tools.filter(tool => isRecord(tool) && typeof tool.name === 'string')
+              : []
+            const action = pendingActions[name]
+            const reconnecting = action === 'reconnect'
+            const authorizing = action === 'authorize'
+            const state = status === undefined ? undefined : status.state
+            const authorizationInProgress = state === 'authorizing' && typeof status.authorizationUrl === 'string'
+            const authorizationUrl = authorizationInProgress && /^https?:\/\//.test(status.authorizationUrl)
+              ? status.authorizationUrl : undefined
+            const canReconnect = state === 'connected' || state === 'reconnecting' || state === 'failed'
+            const canAuthorize = state === 'connected' || state === 'failed'
+              || (state === 'authorizing' && !authorizationInProgress)
+            const toolsId = 'mcp-ui-tools-' + name
             return h('article', { key: name, className: 'mcp-ui-card' }, [
               h('div', { key: 'head', className: 'mcp-ui-card-head' }, [
                 h('code', { key: 'name', className: 'mcp-ui-name' }, name),
@@ -765,6 +957,48 @@ select.mcp-ui-input { width:auto; min-width:150px; }
                 ]),
               ]),
               h('p', { key: 'target', className: 'mcp-ui-target' }, serverTarget(server)),
+              status === undefined ? null : h('div', { key: 'status', className: 'mcp-ui-status-row', 'data-state': status.state }, [
+                h('span', { key: 'dot', className: 'mcp-ui-status-dot', 'aria-hidden': true }),
+                h('span', { key: 'label', className: 'mcp-ui-status-label' }, statusLabel(status)),
+                status.state === 'connected' ? h('span', { key: 'count' }, t('toolsCount', { count: status.tools })) : null,
+              ]),
+              ...(status === undefined ? [] : statusDetails(status, authorizationUrl)),
+              h('div', { key: 'operations', className: 'mcp-ui-tool-actions' }, [
+                h('button', {
+                  key: 'tools',
+                  type: 'button',
+                  className: 'mcp-ui-btn',
+                  'aria-expanded': openTools[name] === true,
+                  'aria-controls': toolsId,
+                  onClick: () => toggleTools(name),
+                }, t(openTools[name] === true ? 'hideTools' : 'viewTools')),
+                h('button', {
+                  key: 'reconnect',
+                  type: 'button',
+                  className: 'mcp-ui-btn',
+                  disabled: saving || reconnecting || !canReconnect,
+                  onClick: () => void runAction('reconnect', name),
+                }, reconnecting ? t('reconnectingButton') : t('reconnectButton')),
+                oauth ? h('button', {
+                  key: 'authorize',
+                  type: 'button',
+                  className: 'mcp-ui-btn',
+                  disabled: saving || authorizing || !canAuthorize,
+                  onClick: () => void runAction('authorize', name),
+                }, authorizing ? t('authorizingButton') : t('authorizeButton')) : null,
+                oauth ? h('span', { key: 'authorize-hint', className: 'mcp-ui-hint' }, t('authorizeHint')) : null,
+              ]),
+              openTools[name] === true ? (tools.length === 0
+                ? h('p', { key: 'tools', id: toolsId, className: 'mcp-ui-tool-empty' }, t('toolsEmpty'))
+                : h('div', { key: 'tools', id: toolsId, className: 'mcp-ui-tool-list' }, [
+                    h('p', { key: 'title', className: 'mcp-ui-section-title' }, t('toolsTitle')),
+                    ...tools.map(tool => h('div', { key: tool.name, className: 'mcp-ui-tool-item' }, [
+                      h('code', { key: 'name', className: 'mcp-ui-tool-name' }, tool.name),
+                      typeof tool.description === 'string' && tool.description.trim() !== ''
+                        ? h('p', { key: 'desc', className: 'mcp-ui-tool-desc' }, tool.description)
+                        : null,
+                    ])),
+                  ])) : null,
               pendingRemove === name ? h('div', { key: 'confirm', className: 'mcp-ui-confirm' }, [
                 h('span', { key: 'text' }, [t('removeConfirm', { name }), ' ', t('removeHint')]),
                 h('button', {

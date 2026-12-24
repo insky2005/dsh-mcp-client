@@ -9,6 +9,7 @@
 ### 新增
 
 - 插件页的 MCP Connector 配置页加入可视化 MCP server 管理：列表、添加、编辑、删除；支持 stdio / Streamable HTTP 字段、OAuth 开关、超时和自动重连设置。
+- MCP Connector 配置页为每个 server 显示实时连接状态，并可查看已注册的 tools（公开名和描述）、立即重连、OAuth 授权；页面每 3 秒刷新状态，重连与授权沿用 `/mcp-connector reconnect` / `auth` 的连接逻辑。
 
 ### 修复
 

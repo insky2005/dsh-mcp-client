@@ -67,8 +67,11 @@ v0.8 仍**不支持**：`toolLoading: on-demand`、整个 server 的 `enabled` �
 - 配置 `serverName`、stdio 的 `command` / `args` / `cwd` / `env`，或 HTTP 的 `url` / `headers`
 - 配置 HTTP OAuth、三类超时和 `reconnect` 四项设置
 - 用 `${credential:NAME}` 引用 DSH credentials，不在状态或错误文本中暴露解析后的值
+- 显示每个 server 的实时连接状态（connecting / connected / reconnecting / authorizing / failed / conflict）、工具数、下一次重试时间和错误，并定时刷新
+- 展开“查看 tools”，查看该 server 当前已注册的公开 tool 名（`mcp__<server>__<tool>`）和描述
+- 对 server 执行“重连”（被动重连，语义同 `/mcp-connector reconnect`）和 OAuth 服务器的“授权”（显式授权，语义同 `/mcp-connector auth`）；授权等待期间显示“打开授权页”链接
 
-界面写入的就是 profile patch 里的 `config.servers`。浏览器通过需要登录的同源管理 API `/dsh-mcp-client/admin/servers` 读取和提交；保存调用 `configEditor.editRow`，经 Loader 的正常配置重载路径校验并重建连接。请求还会校验 Origin、自定义请求头和当前配置 revision，避免跨站写入与过期覆盖；Host 拒绝修改时界面会提示保存失败。这里不提供连接状态或授权操作，请继续使用 `/mcp-connector status`、`/mcp-connector reconnect` 和 `/mcp-connector auth`。
+界面写入的就是 profile patch 里的 `config.servers`。浏览器通过需要登录的同源管理 API `/dsh-mcp-client/admin/servers` 读取和提交；`GET` 同时返回当前 plugin generation 的实时 `runtime`（各 server 的 `status` 和已注册 `tools`）。保存调用 `configEditor.editRow`，经 Loader 的正常配置重载路径校验并重建连接。请求还会校验 Origin、自定义请求头和当前配置 revision，避免跨站写入与过期覆盖；Host 拒绝修改时界面会提示保存失败。`runtime` 由 `src/index.ts` 从当前连接和工具注册派生，tool 清单随 `tools/list_changed` 更新。重连和授权是同一个 JSON 路由上的 `{ revision, action: "reconnect" | "authorize", serverName }` 请求：重连直接调用该 server 的 `connection.reconnectNow()`（被动授权，不打开浏览器）；授权对启用了 `oauth` 的 streamable-http server 调用 `connection.authorize()`（显式授权，会打开浏览器），未配置 OAuth 的 server 会返回明确错误。同一 server 上并发的 action 返回 409；action 不改写配置，也不会触发插件重载。命令行 `/mcp-connector status`、`reconnect` 和 `auth` 仍然可用，并与这些界面操作使用同一套连接状态。
 
 ## 自动重连（v0.7 起）
 

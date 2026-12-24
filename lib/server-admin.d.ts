@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { ServerState } from './status.js';
 /** Shared with client.js; same-origin authenticated route. */
 export declare const SERVER_ADMIN_PATH = "/dsh-mcp-client/admin/servers";
 export interface AdminConfigEntry {
@@ -12,6 +13,16 @@ export interface AdminConfigView {
     entry: AdminConfigEntry;
     inherited: Record<string, unknown>;
     override: Record<string, unknown>;
+}
+/** One registered tool as shown by the management page. */
+export interface ServerAdminTool {
+    name: string;
+    description: string;
+}
+/** Live connection state and the tools this plugin currently exposes for a server. */
+export interface ServerAdminRuntime {
+    status: ServerState;
+    tools: readonly ServerAdminTool[];
 }
 /** Minimal face of `ctx.get('configEditor')` needed here. */
 export interface ServerAdminConfigEditor {
@@ -34,6 +45,12 @@ export interface ServerAdminOptions {
     packageName: string;
     /** Current resolved servers, from this plugin's active config. */
     getServers(): Record<string, unknown>;
+    /** Live state of the current plugin generation, keyed by serverName. */
+    getRuntime(): Record<string, ServerAdminRuntime>;
+    /** Immediately retry one live connection without starting browser authorization. */
+    reconnect(serverName: string): Promise<void>;
+    /** Explicit OAuth authorization (may return as soon as the browser flow is pending). */
+    authorize(serverName: string): Promise<'authorized' | 'pending'>;
     /** Optional warning logger for failed writes. */
     onWarning?(message: string): void;
 }
@@ -41,11 +58,13 @@ export declare class ServerAdminApi {
     private readonly options;
     private readonly revision;
     private readonly unregister;
+    private readonly activeActions;
     private mutating;
     private disposed;
     constructor(options: ServerAdminOptions);
     dispose(): void;
     private findConfigView;
     private handle;
+    private handleAction;
 }
 export declare function createServerAdminApi(options: ServerAdminOptions): ServerAdminApi;

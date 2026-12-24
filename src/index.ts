@@ -57,6 +57,8 @@ interface ServerRecord {
   connection?: McpConnection
   /** Terminal state for records that never got (or no longer have) a connection. */
   state: ServerState
+  /** Tools this DSH generation currently exposes for the server (kept in sync with list changes). */
+  tools: Array<{ name: string; description: string }>
 }
 
 /**
@@ -127,7 +129,7 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
   const serverNames = Object.keys(config.servers)
   const records = new Map<string, ServerRecord>()
   for (const serverName of serverNames) {
-    records.set(serverName, { state: { state: 'connecting' } })
+    records.set(serverName, { state: { state: 'connecting' }, tools: [] })
   }
 
   const statusEntries = (): ServerStatusEntry[] => serverNames.map((serverName) => {
@@ -299,6 +301,33 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
         configEditor,
         packageName: '@insky2005/dsh-mcp-client',
         getServers: () => config.servers as unknown as Record<string, unknown>,
+        getRuntime: () => Object.fromEntries(serverNames.map((serverName) => {
+          const record = records.get(serverName)
+          return [serverName, {
+            status: record?.connection?.status ?? record?.state ?? { state: 'connecting' },
+            tools: record?.tools ?? [],
+          }]
+        })),
+        reconnect: async (serverName) => {
+          const connection = records.get(serverName)?.connection
+          if (connection === undefined) {
+            throw new Error(`MCP server ${JSON.stringify(serverName)} is not configured or has no live connection.`)
+          }
+          await connection.reconnectNow()
+        },
+        authorize: async (serverName) => {
+          const serverConfig = config.servers[serverName]
+          if (serverConfig === undefined
+            || serverConfig.transport !== 'streamable-http'
+            || serverConfig.oauth === undefined) {
+            throw new Error(`OAuth is not configured for MCP server ${JSON.stringify(serverName)}.`)
+          }
+          const connection = records.get(serverName)?.connection
+          if (connection === undefined) {
+            throw new Error(`MCP server ${JSON.stringify(serverName)} is not configured or has no live connection.`)
+          }
+          return await connection.authorize()
+        },
         onWarning: message => ctx.logger.warn(message),
       })
       cleanups.push(() => serverAdmin.dispose())
@@ -375,6 +404,10 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
           toolRegistration = { definitions: nextDefinitions, dispose }
           cleanups.push(() => toolRegistration?.dispose())
           connection.setToolCount(nextTools.length)
+          record.tools = nextDefinitions.map(definition => ({
+            name: definition.name,
+            description: definition.description,
+          }))
           record.state = connection.status
         } catch (error) {
           record.state = { state: 'conflict', message: toolConflictMessage(serverName, describeError(error)) }
@@ -387,15 +420,24 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
         const dispose = registerToolDefinitions(ctx, nextDefinitions)
         toolRegistration = { definitions: nextDefinitions, dispose }
         connection.setToolCount(nextTools.length)
+        record.tools = nextDefinitions.map(definition => ({
+          name: definition.name,
+          description: definition.description,
+        }))
         record.state = connection.status
       } catch (error) {
         let restoreError: unknown
         try {
           const dispose = registerToolDefinitions(ctx, previous.definitions)
           toolRegistration = { definitions: previous.definitions, dispose }
+          record.tools = previous.definitions.map(definition => ({
+            name: definition.name,
+            description: definition.description,
+          }))
         } catch (caught) {
           restoreError = caught
           toolRegistration = undefined
+          record.tools = []
         }
         ctx.logger.warn(`mcp-client(${serverName}): could not apply tool list change: ${describeError(error)}`
           + (restoreError === undefined ? '' : `; could not restore previous tools: ${describeError(restoreError)}`))
@@ -482,6 +524,7 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
         disposeTools = registerToolDefinitions(ctx, definitions)
       } catch (error) {
         record.connection = undefined
+        record.tools = []
         const message = toolConflictMessage(serverName, describeError(error))
         record.state = { state: 'conflict', message }
         ctx.logger.warn(`mcp-client: skipping "${serverName}": ${message}`)
@@ -491,6 +534,10 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
       }
       toolRegistration = { definitions, dispose: disposeTools }
       cleanups.push(() => toolRegistration?.dispose())
+      record.tools = definitions.map(definition => ({
+        name: definition.name,
+        description: definition.description,
+      }))
 
       // Resources are optional: a profile without the shared mcp-resources
       // service still gets tools and /mcp-connector status, just no resource provider.
@@ -505,6 +552,7 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
           // registration all-or-nothing and report the conflict in status.
           disposeTools()
           record.connection = undefined
+          record.tools = []
           const message = resourceConflictMessage(serverName, describeError(error))
           record.state = { state: 'conflict', message }
           ctx.logger.warn(`mcp-client: skipping "${serverName}": ${message}`)

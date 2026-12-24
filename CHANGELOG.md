@@ -8,6 +8,9 @@
 
 ### 新增
 
+- 按 server 启用/停用：新增 `config.servers.<name>.enabled`（默认 `true`），设为 `false` 时不连接、不注册该 server 的 tools/resources；`/mcp-connector status` 显示 `disabled`，管理页提供启用/停用开关。
+- 按 tool 启用/停用：新增 `config.servers.<name>.disabledTools`（原始 MCP tool 名列表），被停用的 tool 不注册到 `ctx.tools`，server 仍连接并提供其他 tool、resources 与 prompts；管理页的 tool 列表可逐个开关，`tools/list_changed` 后仍按名字过滤。
+- Tool 详情：管理页可展开每个 tool 查看 input schema、生效的 `toolCallTimeoutMs` 和 `execution.taskSupport`，并提供「复制 tool 名」；管理 API 的 `runtime.tools` 增加 `rawName`、`inputSchema`、`timeoutMs`、`taskSupport`、`enabled`。管理 API 的 reconnect/authorize 对已停用的 server 返回明确错误。
 - 插件页的 MCP Connector 配置页加入可视化 MCP server 管理：列表、添加、编辑、删除；支持 stdio / Streamable HTTP 字段、OAuth 开关、超时和自动重连设置。
 - MCP Connector 配置页为每个 server 显示实时连接状态，并可查看已注册的 tools（公开名和描述）、立即重连、OAuth 授权；页面每 3 秒刷新状态，重连与授权沿用 `/mcp-connector reconnect` / `auth` 的连接逻辑。
 - 新增侧边栏 **MCP Connector** 面板入口：注册 `sidebar.panellist` 图标项与 `main` 独立页面，点击即可直接打开 server 管理页；页面与插件页配置入口共用同一份客户端状态与同源管理 API。

@@ -35,8 +35,9 @@ import { buildToolDefinitions, registerToolDefinitions } from './tools.js'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { credentialRefsIn, templatedFields, type CredentialResolver } from './templates.js'
 import { McpOAuth, OAuthCallbackBroker, type OAuthCredentialStore } from './oauth.js'
-import { createServerAdminApi, type ServerAdminConfigEditor, type ServerAdminWebServer } from './server-admin.js'
+import { createServerAdminApi, type ServerAdminConfigEditor, type ServerAdminTool, type ServerAdminWebServer } from './server-admin.js'
 import { createConnectorCommand, type ConnectorSubcommand } from './connector-command.js'
+import { publicToolName } from './naming.js'
 
 export { Config }
 export { publicToolName } from './naming.js'
@@ -57,8 +58,8 @@ interface ServerRecord {
   connection?: McpConnection
   /** Terminal state for records that never got (or no longer have) a connection. */
   state: ServerState
-  /** Tools this DSH generation currently exposes for the server (kept in sync with list changes). */
-  tools: Array<{ name: string; description: string }>
+  /** All tools discovered for this server, including disabled ones, kept in sync with list changes. */
+  tools: ServerAdminTool[]
 }
 
 /**
@@ -90,7 +91,7 @@ function readBuiltInServerNames(ctx: Context): Set<string> {
 
 /** Optional services this configuration needs before its connections can start. */
 function requiredOptionalServices(config: Config): string[] {
-  const servers = Object.values(config.servers)
+  const servers = Object.values(config.servers).filter(server => server.enabled !== false)
   const oauthServers = servers.filter(server => server.transport === 'streamable-http' && server.oauth !== undefined)
   const usesCredentials = oauthServers.length > 0 || servers.some(server =>
     templatedFields(server).some(([value]) => credentialRefsIn(value).length > 0))
@@ -129,7 +130,8 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
   const serverNames = Object.keys(config.servers)
   const records = new Map<string, ServerRecord>()
   for (const serverName of serverNames) {
-    records.set(serverName, { state: { state: 'connecting' }, tools: [] })
+    const enabled = config.servers[serverName]!.enabled !== false
+    records.set(serverName, { state: enabled ? { state: 'connecting' } : { state: 'disabled' }, tools: [] })
   }
 
   const statusEntries = (): ServerStatusEntry[] => serverNames.map((serverName) => {
@@ -337,8 +339,10 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
   }
 
   let oauthCallbackBroker: OAuthCallbackBroker | undefined
-  const needsOAuthCallback = Object.values(config.servers).some(server =>
-    server.transport === 'streamable-http' && server.oauth !== undefined)
+  const needsOAuthCallback = serverNames.some(serverName => {
+    const server = config.servers[serverName]!
+    return server.enabled !== false && server.transport === 'streamable-http' && server.oauth !== undefined
+  })
   if (webServer !== undefined && needsOAuthCallback) {
     try {
       const onRequest = (ctx as unknown as {
@@ -356,6 +360,11 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
   await Promise.all(serverNames.map(async (serverName): Promise<void> => {
     const record = records.get(serverName)!
     const serverConfig = config.servers[serverName]!
+
+    // A disabled server is left completely alone: no child process, no HTTP
+    // connection, and no tools/resources registered. Its config stays intact
+    // and the management page can turn it back on through a normal reload.
+    if (serverConfig.enabled === false) return
 
     if (builtInNames.has(serverName)) {
       const message = builtInConflictMessage(serverName)
@@ -388,11 +397,25 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
     let listChangesReady = false
     let pendingChangedTools: Tool[] | undefined
 
+    const disabledToolNames = new Set(serverConfig.disabledTools)
+    const describeTools = (tools: readonly Tool[]): ServerAdminTool[] => tools.map(tool => ({
+      name: publicToolName(serverName, tool.name),
+      rawName: tool.name,
+      description: tool.description ?? '',
+      inputSchema: (tool.inputSchema ?? {}) as Record<string, unknown>,
+      timeoutMs: serverConfig.toolCallTimeoutMs,
+      taskSupport: tool.execution?.taskSupport ?? null,
+      enabled: !disabledToolNames.has(tool.name),
+    }))
+    const enabledTools = (tools: readonly Tool[]): Tool[] =>
+      tools.filter(tool => !disabledToolNames.has(tool.name))
+
     const replaceToolsFromList = (nextTools: Tool[]): void => {
       if (disposed || connection === undefined) return
+      const nextToolList = enabledTools(nextTools)
       let nextDefinitions: ToolDefinition[]
       try {
-        nextDefinitions = buildToolDefinitions(ctx, { serverName, tools: nextTools, connection })
+        nextDefinitions = buildToolDefinitions(ctx, { serverName, tools: nextToolList, connection })
       } catch (error) {
         ctx.logger.warn(`mcp-client(${serverName}): could not rebuild tools after list change: ${describeError(error)}`)
         return
@@ -403,11 +426,8 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
           const dispose = registerToolDefinitions(ctx, nextDefinitions)
           toolRegistration = { definitions: nextDefinitions, dispose }
           cleanups.push(() => toolRegistration?.dispose())
-          connection.setToolCount(nextTools.length)
-          record.tools = nextDefinitions.map(definition => ({
-            name: definition.name,
-            description: definition.description,
-          }))
+          connection.setToolCount(nextToolList.length)
+          record.tools = describeTools(nextTools)
           record.state = connection.status
         } catch (error) {
           record.state = { state: 'conflict', message: toolConflictMessage(serverName, describeError(error)) }
@@ -415,25 +435,20 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
         }
         return
       }
+      const previousTools = record.tools
       previous.dispose()
       try {
         const dispose = registerToolDefinitions(ctx, nextDefinitions)
         toolRegistration = { definitions: nextDefinitions, dispose }
-        connection.setToolCount(nextTools.length)
-        record.tools = nextDefinitions.map(definition => ({
-          name: definition.name,
-          description: definition.description,
-        }))
+        connection.setToolCount(nextToolList.length)
+        record.tools = describeTools(nextTools)
         record.state = connection.status
       } catch (error) {
         let restoreError: unknown
         try {
           const dispose = registerToolDefinitions(ctx, previous.definitions)
           toolRegistration = { definitions: previous.definitions, dispose }
-          record.tools = previous.definitions.map(definition => ({
-            name: definition.name,
-            description: definition.description,
-          }))
+          record.tools = previousTools
         } catch (caught) {
           restoreError = caught
           toolRegistration = undefined
@@ -508,9 +523,10 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
       // lifecycle cleanup already drained its list, so do not add resources now.
       if (disposed) return
 
+      const nextToolList = enabledTools(tools)
       let definitions
       try {
-        definitions = buildToolDefinitions(ctx, { serverName, tools, connection })
+        definitions = buildToolDefinitions(ctx, { serverName, tools: nextToolList, connection })
       } catch (error) {
         record.connection = undefined
         record.state = { state: 'failed', error: describeError(error) }
@@ -534,10 +550,8 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
       }
       toolRegistration = { definitions, dispose: disposeTools }
       cleanups.push(() => toolRegistration?.dispose())
-      record.tools = definitions.map(definition => ({
-        name: definition.name,
-        description: definition.description,
-      }))
+      record.tools = describeTools(tools)
+      connection.setToolCount(nextToolList.length)
 
       // Resources are optional: a profile without the shared mcp-resources
       // service still gets tools and /mcp-connector status, just no resource provider.
@@ -585,7 +599,9 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
   if (typeof on === 'function') {
     const refsByServer = new Map<string, Set<string>>()
     for (const serverName of serverNames) {
-      const refs = new Set(templatedFields(config.servers[serverName]!).flatMap(([value]) => credentialRefsIn(value)))
+      const serverConfig = config.servers[serverName]!
+      if (serverConfig.enabled === false) continue
+      const refs = new Set(templatedFields(serverConfig).flatMap(([value]) => credentialRefsIn(value)))
       if (refs.size > 0) refsByServer.set(serverName, refs)
     }
     if (refsByServer.size > 0) {
@@ -597,11 +613,15 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
       })
       if (typeof off === 'function') cleanups.push(off)
     }
-    const hasOAuth = Object.values(config.servers).some(server => server.transport === 'streamable-http' && server.oauth !== undefined)
+    const hasOAuth = serverNames.some(serverName => {
+      const server = config.servers[serverName]!
+      return server.enabled !== false && server.transport === 'streamable-http' && server.oauth !== undefined
+    })
     if (hasOAuth) {
       const off = on.call(ctx, 'credentials/record-updated', (payload) => {
         const key = String(payload)
         for (const serverName of serverNames) {
+          if (config.servers[serverName]!.enabled === false) continue
           const connection = records.get(serverName)?.connection
           if (connection?.oauthCredentialKey === key) connection.oauthRecordChanged()
         }

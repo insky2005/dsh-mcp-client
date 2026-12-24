@@ -16,8 +16,19 @@ export interface AdminConfigView {
 }
 /** One registered tool as shown by the management page. */
 export interface ServerAdminTool {
+    /** Public DSH tool name (`mcp__<server>__<tool>`). */
     name: string;
+    /** Raw MCP tool name used to persist per-tool disabled state. */
+    rawName: string;
     description: string;
+    /** JSON Schema the model fills when calling the tool. */
+    inputSchema: Record<string, unknown>;
+    /** Effective per-call timeout, inherited from this server's `toolCallTimeoutMs`. */
+    timeoutMs: number;
+    /** MCP tool execution metadata; null means the server did not declare task support. */
+    taskSupport: 'required' | 'optional' | 'forbidden' | null;
+    /** Whether this tool is currently registered with DSH. */
+    enabled: boolean;
 }
 /** Live connection state and the tools this plugin currently exposes for a server. */
 export interface ServerAdminRuntime {

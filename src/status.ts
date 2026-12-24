@@ -7,6 +7,7 @@ import type { CommandDefinition } from '@deepseek-ai/dsh-commands'
 
 /** Runtime state of one configured server. */
 export type ServerState =
+  | { state: 'disabled' }
   | { state: 'connecting' }
   | { state: 'connected'; tools: number }
   | { state: 'reconnecting'; attempt: number; maxAttempts: number; nextRetryAt?: number; lastError: string }
@@ -38,6 +39,8 @@ export function resourceConflictMessage(name: string, reason: string): string {
 /** Render one status row. */
 export function formatStatus({ name, status }: ServerStatusEntry): string {
   switch (status.state) {
+    case 'disabled':
+      return `${name}: disabled`
     case 'connecting':
       return `${name}: connecting`
     case 'connected':

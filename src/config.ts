@@ -54,6 +54,10 @@ export const DEFAULT_ELICITATION_QUESTION_TIMEOUT_MS = 60_000
 /** One stdio server entry, after defaults are applied. */
 export interface StdioServerConfig {
   transport: 'stdio'
+  /** Whether this server should connect at all; false pauses it without deleting its config. */
+  enabled: boolean
+  /** Raw MCP tool names excluded from registration on this server. */
+  disabledTools: string[]
   command: string
   args: string[]
   env: Record<string, string>
@@ -67,6 +71,10 @@ export interface StdioServerConfig {
 /** One Streamable HTTP server entry, after defaults are applied. */
 export interface StreamableHttpServerConfig {
   transport: 'streamable-http'
+  /** Whether this server should connect at all; false pauses it without deleting its config. */
+  enabled: boolean
+  /** Raw MCP tool names excluded from registration on this server. */
+  disabledTools: string[]
   url: string
   headers: Record<string, string>
   oauth?: McpOAuthConfig
@@ -100,6 +108,8 @@ const OAuthSchema = z.object({
 
 const StdioSchema = z.object({
   transport: z.const('stdio'),
+  enabled: z.boolean().default(true),
+  disabledTools: z.array(String).default([]),
   command: z.string().required(),
   args: z.array(String).default([]),
   env: z.dict(String).default({}),
@@ -112,6 +122,8 @@ const StdioSchema = z.object({
 
 const StreamableHttpSchema = z.object({
   transport: z.const('streamable-http'),
+  enabled: z.boolean().default(true),
+  disabledTools: z.array(String).default([]),
   url: z.string().required(),
   headers: z.dict(String).default({}),
   oauth: z.union([z.const(undefined), OAuthSchema]),
@@ -126,8 +138,8 @@ const ConfigSchema = z.object({
 }) as z<Config, Config>
 
 const TOP_LEVEL_KEYS = new Set(['servers'])
-const STDIO_KEYS = new Set(['transport', 'command', 'args', 'env', 'cwd', 'reconnect', 'toolCallTimeoutMs', 'elicitationTimeoutMs', 'elicitationQuestionTimeoutMs'])
-const STREAMABLE_HTTP_KEYS = new Set(['transport', 'url', 'headers', 'oauth', 'reconnect', 'toolCallTimeoutMs', 'elicitationTimeoutMs', 'elicitationQuestionTimeoutMs'])
+const STDIO_KEYS = new Set(['transport', 'enabled', 'disabledTools', 'command', 'args', 'env', 'cwd', 'reconnect', 'toolCallTimeoutMs', 'elicitationTimeoutMs', 'elicitationQuestionTimeoutMs'])
+const STREAMABLE_HTTP_KEYS = new Set(['transport', 'enabled', 'disabledTools', 'url', 'headers', 'oauth', 'reconnect', 'toolCallTimeoutMs', 'elicitationTimeoutMs', 'elicitationQuestionTimeoutMs'])
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -180,6 +192,26 @@ export function validateConfigShape(input: Config): Config {
     if (!isRecord(server)) fail(`server "${serverName}" must be an object`, path)
 
     rejectUnknownKeys(server as Record<string, unknown>, server.transport === 'stdio' ? STDIO_KEYS : STREAMABLE_HTTP_KEYS, path, 'server')
+
+    if (server.enabled !== undefined && typeof server.enabled !== 'boolean') {
+      fail(`server "${serverName}": "enabled" must be a boolean`, [...path, 'enabled'])
+    }
+
+    if (server.disabledTools !== undefined) {
+      if (!Array.isArray(server.disabledTools)) {
+        fail(`server "${serverName}": "disabledTools" must be an array of tool names`, [...path, 'disabledTools'])
+      }
+      const seen = new Set<string>()
+      for (const [index, rawName] of (server.disabledTools as unknown[]).entries()) {
+        if (typeof rawName !== 'string' || rawName === '') {
+          fail(`server "${serverName}": "disabledTools[${index}]" must be a non-empty string`, [...path, 'disabledTools', index])
+        }
+        if (seen.has(rawName)) {
+          fail(`server "${serverName}": "disabledTools" contains duplicate tool name "${rawName}"`, [...path, 'disabledTools', index])
+        }
+        seen.add(rawName)
+      }
+    }
 
     if (server.reconnect !== undefined) {
       const reconnect = server.reconnect as unknown

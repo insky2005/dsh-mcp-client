@@ -49,7 +49,32 @@ window.__ModuleLoader__.load({
       statusAuthorizing: '等待授权',
       statusFailed: '连接失败',
       statusConflict: '冲突',
+      statusDisabled: '已停用',
       toolsCount: '{count} 个 tools',
+      toolsEnabledSummary: '已启用 {enabled} / {total} 个 tools',
+      serverEnabled: '已启用',
+      serverDisabled: '已停用',
+      enableServer: '启用服务器',
+      disableServer: '停用服务器',
+      serverEnabledNotice: '已启用 {name}，正在重新连接。',
+      serverDisabledNotice: '已停用 {name}，连接和 tools 已卸载。',
+      toolEnable: '启用 tool',
+      toolDisable: '停用 tool',
+      toolEnabled: '已启用',
+      toolDisabled: '已停用',
+      toolDetails: '详情',
+      hideToolDetails: '收起详情',
+      toolTimeout: '调用超时',
+      taskSupport: 'Task 支持',
+      taskSupportRequired: '必需 (required)',
+      taskSupportOptional: '可选 (optional)',
+      taskSupportForbidden: '不支持 (forbidden)',
+      taskSupportUnspecified: '未声明',
+      inputSchema: '参数结构（input schema）',
+      inputSchemaEmpty: '无参数结构。',
+      copyToolName: '复制 tool 名',
+      copiedToolName: '已复制',
+      copyFailed: '复制失败，请手动选择 tool 名。',
       nextRetry: '下次重试：{time}',
       reconnectButton: '重连',
       reconnectingButton: '重连中…',
@@ -142,7 +167,32 @@ window.__ModuleLoader__.load({
       statusAuthorizing: 'Waiting for authorization',
       statusFailed: 'Connection failed',
       statusConflict: 'Conflict',
+      statusDisabled: 'Disabled',
       toolsCount: '{count} tools',
+      toolsEnabledSummary: '{enabled} of {total} tools enabled',
+      serverEnabled: 'Enabled',
+      serverDisabled: 'Disabled',
+      enableServer: 'Enable server',
+      disableServer: 'Disable server',
+      serverEnabledNotice: 'Enabled {name}. Reconnecting.',
+      serverDisabledNotice: 'Disabled {name}. Its connection and tools are unloaded.',
+      toolEnable: 'Enable tool',
+      toolDisable: 'Disable tool',
+      toolEnabled: 'Enabled',
+      toolDisabled: 'Disabled',
+      toolDetails: 'Details',
+      hideToolDetails: 'Hide details',
+      toolTimeout: 'Call timeout',
+      taskSupport: 'Task support',
+      taskSupportRequired: 'Required',
+      taskSupportOptional: 'Optional',
+      taskSupportForbidden: 'Not supported (forbidden)',
+      taskSupportUnspecified: 'Not declared',
+      inputSchema: 'Input schema (JSON)',
+      inputSchemaEmpty: 'No input schema.',
+      copyToolName: 'Copy tool name',
+      copiedToolName: 'Copied',
+      copyFailed: 'Copy failed. Select the tool name manually.',
       nextRetry: 'Next retry: {time}',
       reconnectButton: 'Reconnect',
       reconnectingButton: 'Reconnecting…',
@@ -269,6 +319,10 @@ window.__ModuleLoader__.load({
       return {
         name,
         transport: s.transport === 'streamable-http' ? 'streamable-http' : 'stdio',
+        enabled: s.enabled !== false,
+        disabledTools: Array.isArray(s.disabledTools)
+          ? s.disabledTools.filter(rawName => typeof rawName === 'string')
+          : [],
         command: asText(s.command),
         argsText: Array.isArray(s.args) ? s.args.map(String).join('\n') : '',
         cwd: asText(s.cwd),
@@ -391,9 +445,14 @@ window.__ModuleLoader__.load({
       }
 
       let config
+      const disabledTools = Array.isArray(draft.disabledTools)
+        ? draft.disabledTools.filter(rawName => typeof rawName === 'string')
+        : []
       if (isHttp) {
         config = {
           transport: 'streamable-http',
+          enabled: draft.enabled !== false,
+          ...(disabledTools.length === 0 ? {} : { disabledTools }),
           url: draft.url.trim(),
           headers,
           ...(oauth === undefined ? {} : { oauth }),
@@ -410,6 +469,8 @@ window.__ModuleLoader__.load({
       } else {
         config = {
           transport: 'stdio',
+          enabled: draft.enabled !== false,
+          ...(disabledTools.length === 0 ? {} : { disabledTools }),
           command: draft.command.trim(),
           args,
           env,
@@ -478,9 +539,24 @@ window.__ModuleLoader__.load({
 .mcp-ui-link { color:var(--dsw-alias-brand-primary); text-decoration:underline; overflow-wrap:anywhere; }
 .mcp-ui-tool-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
 .mcp-ui-tool-list { display:flex; flex-direction:column; gap:6px; margin:0; padding:8px 10px; list-style:none; border:.5px solid var(--dsw-alias-border-l2); border-radius:8px; background:var(--dsw-alias-bg-layer-2); }
+.mcp-ui-tool-list-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 .mcp-ui-tool-item { display:flex; flex-direction:column; gap:2px; min-width:0; }
+.mcp-ui-tool-item + .mcp-ui-tool-item { border-top:.5px solid var(--dsw-alias-border-l2); padding-top:6px; }
+.mcp-ui-tool-head { display:flex; align-items:flex-start; gap:6px; flex-wrap:wrap; min-width:0; }
+.mcp-ui-tool-controls { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-left:auto; }
+.mcp-ui-btn-small { padding:2px 7px; font-size:11.5px; line-height:16px; }
+.mcp-ui-tool-check { font-size:11.5px; line-height:16px; }
 .mcp-ui-tool-name { font-family:var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size:12px; color:var(--dsw-alias-label-primary); overflow-wrap:anywhere; }
+.mcp-ui-tool-item[data-enabled=false] .mcp-ui-tool-name { color:var(--dsw-alias-label-tertiary); }
+.mcp-ui-tool-item[data-enabled=false] .mcp-ui-tool-desc { opacity:.7; }
 .mcp-ui-tool-desc { margin:0; color:var(--dsw-alias-label-secondary); font-size:11.5px; line-height:17px; overflow-wrap:anywhere; white-space:pre-wrap; }
+.mcp-ui-tool-detail { border-top:.5px solid var(--dsw-alias-border-l2); padding-top:6px; display:flex; flex-direction:column; gap:5px; }
+.mcp-ui-tool-meta { display:flex; gap:14px; flex-wrap:wrap; margin:0; font-size:11.5px; line-height:17px; color:var(--dsw-alias-label-secondary); }
+.mcp-ui-tool-meta > div { display:flex; gap:4px; }
+.mcp-ui-tool-meta dt { margin:0; font-weight:500; }
+.mcp-ui-tool-meta dd { margin:0; }
+.mcp-ui-tool-schema { margin:0; padding:8px; border:.5px solid var(--dsw-alias-border-l2); border-radius:6px; background:var(--dsw-alias-bg-layer-1); font-family:var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, Menlo, monospace)); font-size:11px; line-height:16px; overflow:auto; max-height:320px; white-space:pre; }
+.mcp-ui-server-toggle { white-space:nowrap; }
 .mcp-ui-tool-empty { margin:0; color:var(--dsw-alias-label-tertiary); font-size:12px; }
 .mcp-ui-confirm { border-top:.5px solid var(--dsw-alias-border-l2); margin-top:4px; padding-top:8px; display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:12.5px; }
 .mcp-ui-confirm > span:first-child { flex:1 1 220px; }
@@ -697,6 +773,8 @@ select.mcp-ui-input { width:auto; min-width:150px; }
       const [notice, setNotice] = useState(null)
       const [pendingRemove, setPendingRemove] = useState(null)
       const [openTools, setOpenTools] = useState({})
+      const [openToolDetails, setOpenToolDetails] = useState({})
+      const [copiedTool, setCopiedTool] = useState(null)
       const [pendingActions, setPendingActions] = useState({})
 
       useEffect(() => {
@@ -803,6 +881,102 @@ select.mcp-ui-input { width:auto; min-width:150px; }
         setOpenTools(previous => ({ ...previous, [name]: !previous[name] }))
       }, [])
 
+      const toggleToolDetails = useCallback(key => {
+        setOpenToolDetails(previous => ({ ...previous, [key]: !previous[key] }))
+      }, [])
+
+      const toggleServerEnabled = useCallback(async name => {
+        if (saving || !writable) return
+        const current = servers[name]
+        if (!isRecord(current)) return
+        const nextEnabled = current.enabled === false
+        const nextServers = { ...servers, [name]: { ...current, enabled: nextEnabled } }
+        setSaving(true)
+        setNotice(null)
+        try {
+          const accepted = await configForm.mutate(
+            [{ op: 'set', path: ['servers'], value: nextServers }],
+            snapshot.revision,
+          )
+          if (!accepted) {
+            setNotice({ kind: 'error', text: t('saveRejected') })
+            return
+          }
+          setNotice({ kind: 'success', text: t(nextEnabled ? 'serverEnabledNotice' : 'serverDisabledNotice', { name }) })
+        } catch (error) {
+          setNotice({ kind: 'error', text: t('saveFailed', { error: String(error && error.message ? error.message : error) }) })
+        } finally {
+          setSaving(false)
+        }
+      }, [configForm, saving, servers, snapshot.revision, t, writable])
+
+      const toggleToolEnabled = useCallback(async (serverName, rawName, enabled) => {
+        if (saving || !writable) return
+        const current = servers[serverName]
+        if (!isRecord(current)) return
+        const disabledTools = Array.isArray(current.disabledTools)
+          ? current.disabledTools.filter(value => typeof value === 'string')
+          : []
+        const nextDisabled = new Set(disabledTools)
+        if (enabled) nextDisabled.add(rawName)
+        else nextDisabled.delete(rawName)
+        const nextServers = {
+          ...servers,
+          [serverName]: { ...current, disabledTools: [...nextDisabled] },
+        }
+        setSaving(true)
+        setNotice(null)
+        try {
+          const accepted = await configForm.mutate(
+            [{ op: 'set', path: ['servers'], value: nextServers }],
+            snapshot.revision,
+          )
+          if (!accepted) {
+            setNotice({ kind: 'error', text: t('saveRejected') })
+            return
+          }
+          setNotice({ kind: 'success', text: t('saved') })
+        } catch (error) {
+          setNotice({ kind: 'error', text: t('saveFailed', { error: String(error && error.message ? error.message : error) }) })
+        } finally {
+          setSaving(false)
+        }
+      }, [configForm, saving, servers, snapshot.revision, t, writable])
+
+      const copyToolName = useCallback(async name => {
+        let copied = false
+        try {
+          if (typeof navigator !== 'undefined' && navigator.clipboard
+            && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(name)
+            copied = true
+          }
+        } catch {
+          copied = false
+        }
+        if (!copied && typeof document !== 'undefined' && typeof document.execCommand === 'function') {
+          try {
+            const input = document.createElement('textarea')
+            input.value = name
+            input.setAttribute('readonly', '')
+            input.style.position = 'fixed'
+            input.style.opacity = '0'
+            document.body.appendChild(input)
+            input.select()
+            copied = document.execCommand('copy')
+            document.body.removeChild(input)
+          } catch {
+            copied = false
+          }
+        }
+        if (copied) {
+          setCopiedTool(name)
+          setNotice(null)
+        } else {
+          setNotice({ kind: 'error', text: t('copyFailed') })
+        }
+      }, [t])
+
       const runAction = useCallback(async (kind, name) => {
         if (saving || pendingActions[name]) return
         setPendingActions(previous => ({ ...previous, [name]: kind }))
@@ -839,6 +1013,7 @@ select.mcp-ui-input { width:auto; min-width:150px; }
           case 'authorizing': return t('statusAuthorizing')
           case 'failed': return t('statusFailed')
           case 'conflict': return t('statusConflict')
+          case 'disabled': return t('statusDisabled')
           default: return String(status.state)
         }
       }
@@ -866,6 +1041,15 @@ select.mcp-ui-input { width:auto; min-width:150px; }
           return [status.message === undefined ? null : h('p', { key: 'message', className: 'mcp-ui-status-detail', 'data-kind': 'error' }, status.message)]
         }
         return []
+      }
+
+      function taskSupportLabel(value) {
+        switch (value) {
+          case 'required': return t('taskSupportRequired')
+          case 'optional': return t('taskSupportOptional')
+          case 'forbidden': return t('taskSupportForbidden')
+          default: return t('taskSupportUnspecified')
+        }
       }
 
       if (props.view === 'summary') {
@@ -936,11 +1120,15 @@ select.mcp-ui-input { width:auto; min-width:150px; }
         : h('div', { key: 'list', className: 'mcp-ui-list' }, entries.map(([name, server]) => {
             const transport = isRecord(server) && server.transport === 'streamable-http' ? 'http' : 'stdio'
             const oauth = isRecord(server) && isRecord(server.oauth)
+            const serverEnabled = !isRecord(server) || server.enabled !== false
             const runtimeEntry = isRecord(runtime[name]) ? runtime[name] : undefined
-            const status = runtimeEntry !== undefined && isRecord(runtimeEntry.status) ? runtimeEntry.status : undefined
+            const status = runtimeEntry !== undefined && isRecord(runtimeEntry.status)
+              ? runtimeEntry.status
+              : serverEnabled ? undefined : { state: 'disabled' }
             const tools = runtimeEntry !== undefined && Array.isArray(runtimeEntry.tools)
               ? runtimeEntry.tools.filter(tool => isRecord(tool) && typeof tool.name === 'string')
               : []
+            const enabledToolCount = tools.filter(tool => tool.enabled !== false).length
             const action = pendingActions[name]
             const reconnecting = action === 'reconnect'
             const authorizing = action === 'authorize'
@@ -952,9 +1140,21 @@ select.mcp-ui-input { width:auto; min-width:150px; }
             const canAuthorize = state === 'connected' || state === 'failed'
               || (state === 'authorizing' && !authorizationInProgress)
             const toolsId = 'mcp-ui-tools-' + name
-            return h('article', { key: name, className: 'mcp-ui-card' }, [
+            return h('article', { key: name, className: 'mcp-ui-card', 'data-enabled': serverEnabled }, [
               h('div', { key: 'head', className: 'mcp-ui-card-head' }, [
                 h('code', { key: 'name', className: 'mcp-ui-name' }, name),
+                h('label', { key: 'enabled', className: 'mcp-ui-check mcp-ui-server-toggle' }, [
+                  h('input', {
+                    key: 'box',
+                    type: 'checkbox',
+                    id: 'mcp-ui-server-enabled-' + name,
+                    checked: serverEnabled,
+                    disabled: !writable || saving,
+                    'aria-label': t(serverEnabled ? 'disableServer' : 'enableServer') + ' ' + name,
+                    onChange: () => void toggleServerEnabled(name),
+                  }),
+                  h('span', { key: 'text' }, t(serverEnabled ? 'serverEnabled' : 'serverDisabled')),
+                ]),
                 h('span', { key: 'transport', className: 'mcp-ui-badge' }, t(transport === 'http' ? 'transportHttp' : 'transportStdio')),
                 oauth ? h('span', { key: 'oauth', className: 'mcp-ui-badge mcp-ui-badge-accent' }, 'OAuth') : null,
                 h('div', { key: 'actions', className: 'mcp-ui-actions' }, [
@@ -1009,13 +1209,75 @@ select.mcp-ui-input { width:auto; min-width:150px; }
               openTools[name] === true ? (tools.length === 0
                 ? h('p', { key: 'tools', id: toolsId, className: 'mcp-ui-tool-empty' }, t('toolsEmpty'))
                 : h('div', { key: 'tools', id: toolsId, className: 'mcp-ui-tool-list' }, [
-                    h('p', { key: 'title', className: 'mcp-ui-section-title' }, t('toolsTitle')),
-                    ...tools.map(tool => h('div', { key: tool.name, className: 'mcp-ui-tool-item' }, [
-                      h('code', { key: 'name', className: 'mcp-ui-tool-name' }, tool.name),
-                      typeof tool.description === 'string' && tool.description.trim() !== ''
-                        ? h('p', { key: 'desc', className: 'mcp-ui-tool-desc' }, tool.description)
-                        : null,
-                    ])),
+                    h('div', { key: 'title-row', className: 'mcp-ui-tool-list-head' }, [
+                      h('p', { key: 'title', className: 'mcp-ui-section-title' }, t('toolsTitle')),
+                      h('p', { key: 'summary', className: 'mcp-ui-section-title' },
+                        t('toolsEnabledSummary', { enabled: enabledToolCount, total: tools.length })),
+                    ]),
+                    ...tools.map(tool => {
+                      const toolEnabled = tool.enabled !== false
+                      const rawName = typeof tool.rawName === 'string' ? tool.rawName : tool.name
+                      const detailKey = name + '\u0000' + tool.name
+                      const detailsOpen = openToolDetails[detailKey] === true
+                      const detailsId = toolsId + '-' + tool.name
+                      const schema = isRecord(tool.inputSchema) ? tool.inputSchema : undefined
+                      return h('div', {
+                        key: tool.name,
+                        className: 'mcp-ui-tool-item',
+                        'data-enabled': toolEnabled,
+                      }, [
+                        h('div', { key: 'head', className: 'mcp-ui-tool-head' }, [
+                          h('code', { key: 'name', className: 'mcp-ui-tool-name' }, tool.name),
+                          h('div', { key: 'controls', className: 'mcp-ui-tool-controls' }, [
+                            h('label', { key: 'enable', className: 'mcp-ui-check mcp-ui-tool-check' }, [
+                              h('input', {
+                                key: 'box',
+                                type: 'checkbox',
+                                id: 'mcp-ui-tool-enabled-' + tool.name,
+                                checked: toolEnabled,
+                                disabled: saving || !writable,
+                                'aria-label': (toolEnabled ? t('toolDisable') : t('toolEnable')) + ' ' + tool.name,
+                                onChange: () => void toggleToolEnabled(name, rawName, toolEnabled),
+                              }),
+                              h('span', { key: 'text' }, t(toolEnabled ? 'toolEnabled' : 'toolDisabled')),
+                            ]),
+                            h('button', {
+                              key: 'copy',
+                              type: 'button',
+                              className: 'mcp-ui-btn mcp-ui-btn-small',
+                              onClick: () => void copyToolName(tool.name),
+                            }, t(copiedTool === tool.name ? 'copiedToolName' : 'copyToolName')),
+                            h('button', {
+                              key: 'details',
+                              type: 'button',
+                              className: 'mcp-ui-btn mcp-ui-btn-small',
+                              'aria-expanded': detailsOpen,
+                              'aria-controls': detailsId,
+                              onClick: () => toggleToolDetails(detailKey),
+                            }, t(detailsOpen ? 'hideToolDetails' : 'toolDetails')),
+                          ]),
+                        ]),
+                        typeof tool.description === 'string' && tool.description.trim() !== ''
+                          ? h('p', { key: 'desc', className: 'mcp-ui-tool-desc' }, tool.description)
+                          : null,
+                        detailsOpen ? h('div', { key: 'detail', id: detailsId, className: 'mcp-ui-tool-detail' }, [
+                          h('dl', { key: 'meta', className: 'mcp-ui-tool-meta' }, [
+                            h('div', { key: 'timeout' }, [
+                              h('dt', { key: 'dt' }, t('toolTimeout')),
+                              h('dd', { key: 'dd' }, typeof tool.timeoutMs === 'number' ? tool.timeoutMs + ' ms' : '—'),
+                            ]),
+                            h('div', { key: 'task' }, [
+                              h('dt', { key: 'dt' }, t('taskSupport')),
+                              h('dd', { key: 'dd' }, taskSupportLabel(tool.taskSupport)),
+                            ]),
+                          ]),
+                          h('p', { key: 'schema-title', className: 'mcp-ui-section-title' }, t('inputSchema')),
+                          schema === undefined
+                            ? h('p', { key: 'schema-empty', className: 'mcp-ui-hint' }, t('inputSchemaEmpty'))
+                            : h('pre', { key: 'schema', className: 'mcp-ui-tool-schema' }, JSON.stringify(schema, null, 2)),
+                        ]) : null,
+                      ])
+                    }),
                   ])) : null,
               pendingRemove === name ? h('div', { key: 'confirm', className: 'mcp-ui-confirm' }, [
                 h('span', { key: 'text' }, [t('removeConfirm', { name }), ' ', t('removeHint')]),

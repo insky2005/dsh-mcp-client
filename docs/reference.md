@@ -23,6 +23,8 @@
     servers:
       demo:
         transport: stdio
+        enabled: true
+        disabledTools: ['slow']
         command: node
         args: ['/absolute/path/test/fake-server.ts', legacy]
       remote:
@@ -44,6 +46,8 @@
 | 字段 | 必填 | 默认 | 说明 |
 |---|---|---|---|
 | `transport` | 是 | — | `stdio` 或 `streamable-http` |
+| `enabled` | 否 | `true` | 设为 `false` 时不连接也不注册该 server；配置保持不变，可随时重新启用 |
+| `disabledTools` | 否 | `[]` | 不注册的原始 MCP tool 名列表；server 仍会连接并保留其他 tool、resources 与 prompts |
 | `command` | stdio 必填 | — | 启动的可执行文件 |
 | `args` / `env` / `cwd` | 否 | `[]` / `{}` / — | stdio 子进程参数、额外环境变量、工作目录 |
 | `url` | streamable-http 必填 | — | MCP HTTP 端点，必须是 http(s) 绝对地址 |
@@ -56,7 +60,15 @@
 
 未知字段会报配置校验错误。stdio 子进程的环境不是整个 `process.env`，而是 `@deepseek-ai/dsh-subprocess` 的 `scrubbedParentEnv()` 再合并用户配置的 `env`。
 
-v0.8 仍**不支持**：`toolLoading: on-demand`、整个 server 的 `enabled` 开关、按 URI 的 `resources/subscribe` 更新通知。2026 Tasks 扩展和 2025-11-25 legacy Tasks 均已支持。
+仍**不支持**：`toolLoading: on-demand`、按 URI 的 `resources/subscribe` 更新通知。2026 Tasks 扩展和 2025-11-25 legacy Tasks 均已支持。
+
+### 按 server / tool 启用与停用（v0.10.0）
+
+- `enabled: false` 会暂停整个 server：不建立 stdio/HTTP 连接、不注册 tools 或 resource provider，`/mcp-connector status` 显示 `demo: disabled`。配置行本身保持不变；在管理页勾选启用并保存后，插件按新配置重新加载并连接它。缺省值为 `true`。
+- `disabledTools` 按**原始 MCP tool 名**（不是公开名 `mcp__<server>__<tool>`）停用个别 tool。被停用的 tool 不会注册到模型可用的 `ctx.tools`；其余 tool、resources、prompts 和 server 连接不受影响。`tools/list_changed` 后会按当前名字重新过滤，仍存在且被停用的名字保持停用。列表里的未知名字会被忽略。
+- 管理页会为每个 server 显示启用/停用复选框；展开 tools 后，每个 tool 也有独立开关。两个开关都通过正常配置写入保存，因此都会按 Loader 的常规路径重载这个插件的连接。
+- 每个 tool 可以展开查看 **input schema**、生效的 `toolCallTimeoutMs`（`timeoutMs`）和 MCP `execution.taskSupport`（`required` / `optional` / `forbidden`，未声明则显示未声明）；还有「复制 tool 名」按钮，复制的是公开名 `mcp__<server>__<tool>`。
+- 管理 API 的 `runtime.tools` 仍包含该 server 的所有已发现 tool（包括被停用的），每项现在是 `{ name, rawName, description, inputSchema, timeoutMs, taskSupport, enabled }`。`status.tools`（`connected` 后的计数）只计已启用的 tool。
 
 ## 可视化服务器管理（v0.10.0）
 
@@ -67,11 +79,12 @@ v0.8 仍**不支持**：`toolLoading: on-demand`、整个 server 的 `enabled` �
 - 配置 `serverName`、stdio 的 `command` / `args` / `cwd` / `env`，或 HTTP 的 `url` / `headers`
 - 配置 HTTP OAuth、三类超时和 `reconnect` 四项设置
 - 用 `${credential:NAME}` 引用 DSH credentials，不在状态或错误文本中暴露解析后的值
-- 显示每个 server 的实时连接状态（connecting / connected / reconnecting / authorizing / failed / conflict）、工具数、下一次重试时间和错误，并定时刷新
-- 展开“查看 tools”，查看该 server 当前已注册的公开 tool 名（`mcp__<server>__<tool>`）和描述
+- 显示每个 server 的实时连接状态（disabled / connecting / connected / reconnecting / authorizing / failed / conflict）、工具数、下一次重试时间和错误，并定时刷新
+- 展开“查看 tools”，查看该 server 的公开 tool 名（`mcp__<server>__<tool>`），并可单独启用/停用每个 tool；展开 tool 详情查看 input schema、调用超时和 task 支持，也可复制 tool 名
+- 用每个 server 卡片的启用/停用开关暂停或恢复连接（写入 `config.servers.<name>.enabled`），无需删除配置
 - 对 server 执行“重连”（被动重连，语义同 `/mcp-connector reconnect`）和 OAuth 服务器的“授权”（显式授权，语义同 `/mcp-connector auth`）；授权等待期间显示“打开授权页”链接
 
-界面写入的就是 profile patch 里的 `config.servers`。浏览器通过需要登录的同源管理 API `/dsh-mcp-client/admin/servers` 读取和提交；`GET` 同时返回当前 plugin generation 的实时 `runtime`（各 server 的 `status` 和已注册 `tools`）。保存调用 `configEditor.editRow`，经 Loader 的正常配置重载路径校验并重建连接。请求还会校验自定义请求头、当前配置 revision 和请求来源，避免跨站写入与过期覆盖；Host 拒绝修改时界面会提示保存失败。来源校验与 DSH 自身规则一致：带 `Origin` 时必须是当前 Host 或 Desktop 的 `dsh-app://app`，缺失 `Origin` 视为同源（路由仍要求已登录的 Peer），并拒绝 `Sec-Fetch-Site: cross-site`。DSH Desktop 页面从 `dsh-app://app` 加载，其已认证的转发器会剥离 `Origin` 后再交给 Host；此前插件只接受严格相等的 Origin，桌面版点 Authorize 会得到 `Cross-origin requests are not allowed.`，现在已兼容。`runtime` 由 `src/index.ts` 从当前连接和工具注册派生，tool 清单随 `tools/list_changed` 更新。重连和授权是同一个 JSON 路由上的 `{ revision, action: "reconnect" | "authorize", serverName }` 请求：重连直接调用该 server 的 `connection.reconnectNow()`（被动授权，不打开浏览器）；授权对启用了 `oauth` 的 streamable-http server 调用 `connection.authorize()`（显式授权，会打开浏览器），未配置 OAuth 的 server 会返回明确错误。同一 server 上并发的 action 返回 409；action 不改写配置，也不会触发插件重载。命令行 `/mcp-connector status`、`reconnect` 和 `auth` 仍然可用，并与这些界面操作使用同一套连接状态。
+界面写入的就是 profile patch 里的 `config.servers`。浏览器通过需要登录的同源管理 API `/dsh-mcp-client/admin/servers` 读取和提交；`GET` 同时返回当前 plugin generation 的实时 `runtime`（各 server 的 `status` 和已发现 `tools`，每个 tool 带启用状态及详情）。保存调用 `configEditor.editRow`，经 Loader 的正常配置重载路径校验并重建连接。请求还会校验自定义请求头、当前配置 revision 和请求来源，避免跨站写入与过期覆盖；Host 拒绝修改时界面会提示保存失败。来源校验与 DSH 自身规则一致：带 `Origin` 时必须是当前 Host 或 Desktop 的 `dsh-app://app`，缺失 `Origin` 视为同源（路由仍要求已登录的 Peer），并拒绝 `Sec-Fetch-Site: cross-site`。DSH Desktop 页面从 `dsh-app://app` 加载，其已认证的转发器会剥离 `Origin` 后再交给 Host；此前插件只接受严格相等的 Origin，桌面版点 Authorize 会得到 `Cross-origin requests are not allowed.`，现在已兼容。`runtime` 由 `src/index.ts` 从当前连接和工具注册派生，tool 清单随 `tools/list_changed` 更新。重连和授权是同一个 JSON 路由上的 `{ revision, action: "reconnect" | "authorize", serverName }` 请求：重连直接调用该 server 的 `connection.reconnectNow()`（被动授权，不打开浏览器）；授权对启用了 `oauth` 的 streamable-http server 调用 `connection.authorize()`（显式授权，会打开浏览器），未配置 OAuth 的 server 会返回明确错误。已停用的 server 不接受 reconnect/authorize（返回 400 与明确错误）；同一 server 上并发的 action 返回 409；action 不改写配置，也不会触发插件重载。命令行 `/mcp-connector status`、`reconnect` 和 `auth` 仍然可用，并与这些界面操作使用同一套连接状态。
 
 ## 自动重连（v0.7 起）
 
@@ -414,12 +427,13 @@ demo: 2 tasks
 
 ```text
 demo: connected, 3 tools
+off: disabled
 remote: reconnecting (attempt 2/10), next retry at 2026-12-23T11:54:01.000Z — ...ECONNREFUSED...
 secure: authorizing — open https://auth.example.test/authorize?...
 authx-mcp: conflict — serverName "authx-mcp" 已被内置 MCP manager 使用。...
 ```
 
-状态包括 `connecting`、`connected`（工具数）、`reconnecting`（attempt/maxAttempts、下一次重试时间、最近错误）、`authorizing`（OAuth 授权 URL，可选）、`failed`（可读原因）以及 `conflict`（冲突提示）。无 URL 的 `authorizing` 表示需要运行 `/mcp-connector auth <serverName>` 开始授权；出现 URL 表示浏览器授权流程已启动，URL 可用于手动继续。
+状态包括 `disabled`（配置里 `enabled: false`，未连接）、`connecting`、`connected`（已启用的工具数）、`reconnecting`（attempt/maxAttempts、下一次重试时间、最近错误）、`authorizing`（OAuth 授权 URL，可选）、`failed`（可读原因）以及 `conflict`（冲突提示）。无 URL 的 `authorizing` 表示需要运行 `/mcp-connector auth <serverName>` 开始授权；出现 URL 表示浏览器授权流程已启动，URL 可用于手动继续。
 
 不带参数时只显示状态摘要。`/mcp-connector status <serverName>` 会精确匹配一个已配置 server，显示状态行后列出当前已注册的公开 tool 名：
 

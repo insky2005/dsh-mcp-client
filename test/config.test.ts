@@ -31,6 +31,8 @@ describe('Config schema', () => {
     }
     expect(result.value.servers.demo).toEqual({
       transport: 'stdio',
+      enabled: true,
+      disabledTools: [],
       command: 'node',
       args: [],
       env: {},
@@ -47,6 +49,8 @@ describe('Config schema', () => {
     }) as { value: { servers: { remote: Record<string, unknown> } } }
     expect(result.value.servers.remote).toEqual({
       transport: 'streamable-http',
+      enabled: true,
+      disabledTools: [],
       url: 'http://127.0.0.1:3333/mcp',
       headers: {},
       toolCallTimeoutMs: DEFAULT_TOOL_CALL_TIMEOUT_MS,
@@ -115,8 +119,37 @@ describe('Config schema', () => {
       .some(message => message.includes('unknown server field "url"'))).toBe(true)
     expect(messages({ servers: { x: { transport: 'streamable-http', url: 'http://x', command: 'node' } } })
       .some(message => message.includes('unknown server field "command"'))).toBe(true)
-    expect(messages({ servers: { x: { transport: 'stdio', command: 'node', enabled: false } } })
-      .some(message => message.includes('unknown server field "enabled"'))).toBe(true)
+    expect(messages({ servers: { x: { transport: 'stdio', command: 'node', extra: false } } })
+      .some(message => message.includes('unknown server field "extra"'))).toBe(true)
+  })
+
+  it('accepts a per-server enabled switch and per-tool disabled names', () => {
+    const result = validate({
+      servers: {
+        paused: { transport: 'stdio', command: 'node', enabled: false },
+        filtered: {
+          transport: 'streamable-http',
+          url: 'https://example.test/mcp',
+          enabled: true,
+          disabledTools: ['dangerous', 'verbose'],
+        },
+      },
+    }) as { value: { servers: Record<string, Record<string, unknown>> } }
+    expect(result.value.servers.paused!.enabled).toBe(false)
+    expect(result.value.servers.paused!.disabledTools).toEqual([])
+    expect(result.value.servers.filtered!.enabled).toBe(true)
+    expect(result.value.servers.filtered!.disabledTools).toEqual(['dangerous', 'verbose'])
+  })
+
+  it('rejects malformed disabledTools and non-boolean enabled', () => {
+    expect(messages({ servers: { x: { transport: 'stdio', command: 'node', enabled: 'no' } } })
+      .some(message => message.includes('enabled'))).toBe(true)
+    expect(messages({ servers: { x: { transport: 'stdio', command: 'node', disabledTools: 'echo' } } })
+      .some(message => message.includes('disabledTools'))).toBe(true)
+    expect(messages({ servers: { x: { transport: 'stdio', command: 'node', disabledTools: [''] } } })
+      .some(message => message.includes('disabledTools'))).toBe(true)
+    expect(messages({ servers: { x: { transport: 'stdio', command: 'node', disabledTools: ['echo', 'echo'] } } })
+      .some(message => message.includes('duplicate'))).toBe(true)
   })
 
   it('rejects missing required transport fields', () => {

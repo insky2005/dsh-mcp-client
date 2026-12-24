@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import React from 'react'
 import TestRenderer from 'react-test-renderer'
 import type { ReactTestRenderer, ReactTestInstance } from 'react-test-renderer'
@@ -107,8 +107,22 @@ async function createHarness(initialServers: Record<string, unknown> = {
             return new Response(JSON.stringify({ ok: false, error: 'stale revision' }), { status: 409 })
           }
           servers = structuredClone(body!.servers!)
-          runtime = Object.fromEntries(Object.keys(servers).map(name =>
-            [name, runtime[name] ?? { status: { state: 'connecting' }, tools: [] }]))
+          runtime = Object.fromEntries(Object.keys(servers).map(name => {
+            const config = servers[name] as { enabled?: boolean; disabledTools?: unknown }
+            const previous = runtime[name] as { status?: { state?: string }; tools?: Array<Record<string, unknown>> } | undefined
+            const previousStatus = previous?.status
+            const status = config.enabled === false
+              ? { state: 'disabled' }
+              : previousStatus === undefined || previousStatus.state === 'disabled'
+                ? { state: 'connecting' }
+                : previousStatus
+            const disabledTools = Array.isArray(config.disabledTools) ? config.disabledTools : []
+            const tools = (previous?.tools ?? []).map(tool => ({
+              ...tool,
+              enabled: !disabledTools.includes(tool.rawName ?? tool.name),
+            }))
+            return [name, { status, tools }]
+          }))
           sequence += 1
           revision = `rev-${sequence}`
           return new Response(JSON.stringify({ ok: true }), { status: 200 })
@@ -203,6 +217,20 @@ function card(renderer: ReactTestRenderer, name: string): ReactTestInstance {
 
 async function clickInCard(renderer: ReactTestRenderer, name: string, label: string): Promise<void> {
   const button = card(renderer, name).findAllByType('button')
+    .find(candidate => JSON.stringify(candidate.children).includes(label))
+  if (button === undefined) throw new Error(`button not found in ${name}: ${label}`)
+  await TestRenderer.act(async () => { button.props.onClick() })
+}
+
+function toolItem(renderer: ReactTestRenderer, name: string): ReactTestInstance {
+  const item = renderer.root.findAll(node => node.props.className === 'mcp-ui-tool-item').find(node =>
+    node.findAllByType('code').some(code => code.children.join('') === name))
+  if (item === undefined) throw new Error(`tool item not found: ${name}`)
+  return item
+}
+
+async function clickInTool(renderer: ReactTestRenderer, name: string, label: string): Promise<void> {
+  const button = toolItem(renderer, name).findAllByType('button')
     .find(candidate => JSON.stringify(candidate.children).includes(label))
   if (button === undefined) throw new Error(`button not found in ${name}: ${label}`)
   await TestRenderer.act(async () => { button.props.onClick() })
@@ -389,6 +417,82 @@ describe('MCP server management client page', () => {
       await TestRenderer.act(async () => { renderer!.unmount() })
     } finally {
       h.restoreFetch()
+    }
+  }, 30_000)
+
+  it('expands tool details, copies a tool name, and saves server and tool switches', async () => {
+    const writeText = vi.fn(async (_name: string) => {})
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    const h = await createHarness({
+      demo: { transport: 'stdio', command: 'node', args: ['server.js'] },
+    }, {
+      demo: {
+        status: { state: 'connected', tools: 2 },
+        tools: [
+          {
+            name: 'mcp__demo__echo',
+            rawName: 'echo',
+            description: 'Echo text back.',
+            inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+            timeoutMs: 60000,
+            taskSupport: 'optional',
+            enabled: true,
+          },
+          {
+            name: 'mcp__demo__add',
+            rawName: 'add',
+            description: 'Add two numbers.',
+            inputSchema: { type: 'object', properties: {} },
+            timeoutMs: 60000,
+            taskSupport: 'required',
+            enabled: true,
+          },
+        ],
+      },
+    })
+    try {
+      await TestRenderer.act(async () => { h.renderer.update(React.createElement(h.component, { view: 'page' })) })
+      await clickInCard(h.renderer, 'demo', 'View tools')
+      expect(text(h.renderer)).toContain('2 of 2 tools enabled')
+      expect(text(h.renderer)).not.toContain('Input schema (JSON)')
+
+      await clickInTool(h.renderer, 'mcp__demo__echo', 'Details')
+      expect(text(h.renderer)).toContain('Input schema (JSON)')
+      expect(text(h.renderer)).toContain('Call timeout')
+      expect(text(h.renderer)).toContain('60000 ms')
+      expect(text(h.renderer)).toContain('Optional')
+      const schema = toolItem(h.renderer, 'mcp__demo__echo').findByType('pre')
+      expect(schema.children.join('')).toContain('"text"')
+
+      await clickInTool(h.renderer, 'mcp__demo__echo', 'Copy tool name')
+      await flush()
+      expect(writeText).toHaveBeenCalledWith('mcp__demo__echo')
+      expect(text(h.renderer)).toContain('Copied')
+      await clickInTool(h.renderer, 'mcp__demo__echo', 'Hide details')
+      expect(text(h.renderer)).not.toContain('Input schema (JSON)')
+
+      await TestRenderer.act(async () => {
+        control(h.renderer, 'mcp-ui-tool-enabled-mcp__demo__echo').props.onChange({ target: { checked: false } })
+      })
+      await flush()
+      await flush()
+      expect(h.calls).toHaveLength(1)
+      expect((h.getServers() as Record<string, { disabledTools: string[] }>).demo!.disabledTools).toEqual(['echo'])
+      expect(text(h.renderer)).toContain('1 of 2 tools enabled')
+
+      await TestRenderer.act(async () => {
+        control(h.renderer, 'mcp-ui-server-enabled-demo').props.onChange({ target: { checked: false } })
+      })
+      await flush()
+      await flush()
+      expect(h.calls).toHaveLength(2)
+      expect((h.getServers() as Record<string, { enabled: boolean }>).demo!.enabled).toBe(false)
+      expect(text(h.renderer)).toContain('Disabled demo')
+      expect(text(h.renderer)).toContain('disabled')
+    } finally {
+      await TestRenderer.act(async () => { h.renderer.unmount() })
+      h.restoreFetch()
+      vi.unstubAllGlobals()
     }
   }, 30_000)
 })

@@ -89,8 +89,15 @@ function harness(
     getServers: () => (view.entry.options?.config as { servers: Record<string, unknown> } | undefined)?.servers ?? initial,
     getRuntime: () => ({
       old: { status: { state: 'connected', tools: 2 }, tools: [
-        { name: 'mcp__old__echo', description: 'Echo text.' },
-        { name: 'mcp__old__second', description: '' },
+        {
+          name: 'mcp__old__echo', rawName: 'echo', description: 'Echo text.',
+          inputSchema: { type: 'object', properties: { text: { type: 'string' } } },
+          timeoutMs: 60000, taskSupport: null, enabled: true,
+        },
+        {
+          name: 'mcp__old__second', rawName: 'second', description: '',
+          inputSchema: { type: 'object' }, timeoutMs: 60000, taskSupport: 'optional', enabled: false,
+        },
       ] },
     }),
     reconnect: async (serverName) => { actionLog?.reconnect.push(serverName) },
@@ -127,8 +134,15 @@ describe('server-management admin API', () => {
       expect(got.json()).toMatchObject({ servers: { old: { command: 'node' } } })
       expect((got.json() as { runtime: unknown }).runtime).toMatchObject({
         old: { status: { state: 'connected', tools: 2 }, tools: [
-          { name: 'mcp__old__echo', description: 'Echo text.' },
-          { name: 'mcp__old__second', description: '' },
+          {
+            name: 'mcp__old__echo', rawName: 'echo', description: 'Echo text.',
+            inputSchema: { type: 'object', properties: { text: { type: 'string' } } },
+            timeoutMs: 60000, taskSupport: null, enabled: true,
+          },
+          {
+            name: 'mcp__old__second', rawName: 'second', description: '',
+            inputSchema: { type: 'object' }, timeoutMs: 60000, taskSupport: 'optional', enabled: false,
+          },
         ] },
       })
       expect(typeof (got.json() as { revision: string }).revision).toBe('string')
@@ -281,6 +295,25 @@ describe('server-management admin API', () => {
       expect(failed.json()).toEqual({ ok: false, error: 'OAuth is not configured for this server.' })
     } finally {
       api.dispose()
+    }
+  })
+
+  it('rejects reconnect and authorize actions while a server is disabled', async () => {
+    const log = { reconnect: [] as string[], authorize: [] as string[] }
+    const h = harness({ old: { transport: 'stdio', command: 'node', enabled: false } }, log)
+    try {
+      const initial = await call(h.route, 'GET')
+      const revision = (initial.json() as { revision: string }).revision
+      for (const action of ['reconnect', 'authorize'] as const) {
+        const response = await call(h.route, 'POST', { revision, action, serverName: 'old' }, adminHeaders())
+        expect(response.status()).toBe(400)
+        expect((response.json() as { error: string }).error).toContain('disabled')
+      }
+      expect(log.reconnect).toEqual([])
+      expect(log.authorize).toEqual([])
+      expect(h.edits).toHaveLength(0)
+    } finally {
+      h.dispose()
     }
   })
 })

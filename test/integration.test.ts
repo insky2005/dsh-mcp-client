@@ -2483,4 +2483,73 @@ describe('browser server management runtime API', () => {
       await backend.close()
     }
   }, 30_000)
+
+  it('honors server enablement and per-tool switches, and reports tool schema, timeout and task metadata', async () => {
+    const web = createConsentWebServer()
+    const h = createTestContext({
+      webServer: web.server,
+      configEditor: { configuration: () => [], async editRow() {} },
+    })
+    try {
+      await apply(h.ctx, resolveConfig({
+        demo: stdioConfig('modern', { disabledTools: ['echo'], toolCallTimeoutMs: 4321 }),
+        off: stdioConfig('modern', { enabled: false }),
+        tasky: {
+          transport: 'stdio', command: process.execPath, args: [LEGACY_TASK_SERVER], toolCallTimeoutMs: 4321,
+        },
+      }))
+      await waitUntil(() => h.tools.has('mcp__demo__add'), 5_000)
+      await waitUntil(() => h.tools.has('mcp__tasky__legacy_task_echo'), 5_000)
+
+      const summary = await statusText(h)
+      expect(summary).toContain('off: disabled')
+      expect(h.tools.has('mcp__demo__echo')).toBe(false)
+      expect(h.tools.has('mcp__off__echo')).toBe(false)
+      const detail = await commandText(h, 'mcp-connector', 'status demo')
+      expect(detail).toContain('mcp__demo__add')
+      expect(detail).not.toContain('mcp__demo__echo')
+
+      type RuntimeTool = {
+        name: string
+        rawName: string
+        description: string
+        inputSchema: Record<string, unknown>
+        timeoutMs: number
+        taskSupport: string | null
+        enabled: boolean
+      }
+      type Runtime = Record<string, { status: { state: string }; tools: RuntimeTool[] }>
+
+      const listed = await adminCall(web, 'GET')
+      expect(listed.status).toBe(200)
+      const data = listed.json() as { revision: string; runtime: Runtime }
+      const runtime = data.runtime
+      expect(runtime.off!.status).toEqual({ state: 'disabled' })
+      expect(runtime.off!.tools).toEqual([])
+
+      const echo = runtime.demo!.tools.find(tool => tool.name === 'mcp__demo__echo')
+      expect(echo).toMatchObject({
+        rawName: 'echo',
+        enabled: false,
+        timeoutMs: 4321,
+        taskSupport: null,
+      })
+      expect(echo!.inputSchema).toMatchObject({
+        type: 'object',
+        properties: { text: { type: 'string' } },
+      })
+      expect(runtime.demo!.tools.find(tool => tool.name === 'mcp__demo__add')).toMatchObject({ enabled: true })
+      expect(runtime.tasky!.tools.find(tool => tool.rawName === 'legacy_task_echo')).toMatchObject({
+        enabled: true,
+        timeoutMs: 4321,
+        taskSupport: 'required',
+      })
+
+      const blocked = await adminCall(web, 'POST', { revision: data.revision, action: 'reconnect', serverName: 'off' })
+      expect(blocked.status).toBe(400)
+      expect((blocked.json() as { error: string }).error).toContain('disabled')
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
 })

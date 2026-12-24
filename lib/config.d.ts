@@ -44,6 +44,10 @@ export declare const DEFAULT_ELICITATION_QUESTION_TIMEOUT_MS = 60000;
 /** One stdio server entry, after defaults are applied. */
 export interface StdioServerConfig {
     transport: 'stdio';
+    /** Whether this server should connect at all; false pauses it without deleting its config. */
+    enabled: boolean;
+    /** Raw MCP tool names excluded from registration on this server. */
+    disabledTools: string[];
     command: string;
     args: string[];
     env: Record<string, string>;
@@ -56,6 +60,10 @@ export interface StdioServerConfig {
 /** One Streamable HTTP server entry, after defaults are applied. */
 export interface StreamableHttpServerConfig {
     transport: 'streamable-http';
+    /** Whether this server should connect at all; false pauses it without deleting its config. */
+    enabled: boolean;
+    /** Raw MCP tool names excluded from registration on this server. */
+    disabledTools: string[];
     url: string;
     headers: Record<string, string>;
     oauth?: McpOAuthConfig;

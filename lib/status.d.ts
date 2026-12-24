@@ -6,6 +6,8 @@
 import type { CommandDefinition } from '@deepseek-ai/dsh-commands';
 /** Runtime state of one configured server. */
 export type ServerState = {
+    state: 'disabled';
+} | {
     state: 'connecting';
 } | {
     state: 'connected';

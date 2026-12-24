@@ -1877,6 +1877,17 @@ describe('OAuth for streamable-http', () => {
       expect(sse.authorizations()).toBe(1)
       expect(sse.tokenRequests().filter(request => request.grant_type === 'authorization_code')).toHaveLength(1)
 
+      // A manual reconnect with a still-valid grant is passive: no browser,
+      // no re-authorization and no unnecessary refresh.
+      const opensBeforeValidReconnect = openUrlMock.mock.calls.length
+      const refreshesBeforeValidReconnect = sse.refreshes()
+      const validReconnectText = await commandText(second, 'mcp-reconnect', 'demo')
+      expect(validReconnectText).toContain('demo: connected')
+      expect(openUrlMock.mock.calls.length).toBe(opensBeforeValidReconnect)
+      expect(sse.refreshes()).toBe(refreshesBeforeValidReconnect)
+      expect(sse.authorizations()).toBe(1)
+      expect(textOf(await second.invoke('mcp__demo__echo', { text: 'after-valid-reconnect' }))).toBe('echo:after-valid-reconnect')
+
       const record = [...credentials.records.values()][0]!
       const payload = record.payload as { tokens: { access_token: string }; expiresAt: number }
       const beforeRefresh = payload.tokens.access_token
@@ -1903,6 +1914,42 @@ describe('OAuth for streamable-http', () => {
       sse.setAvailable(true)
       await waitForStatus(second, /^demo: connected, \d+ tools$/m, 5_000)
       expect(textOf(await second.invoke('mcp__demo__echo', { text: 'after-reconnect' }))).toBe('echo:after-reconnect')
+
+      // Manual reconnect is passive too: an expired access token is refreshed,
+      // not replaced by a browser authorization.
+      const connectsBefore = openUrlMock.mock.calls.length
+      const refreshesBefore = sse.refreshes()
+      const expiring = [...credentials.records.values()][0]!.payload as {
+        tokens: { access_token: string }
+        expiresAt: number
+      }
+      const beforeManualRefresh = expiring.tokens.access_token
+      expiring.expiresAt = Date.now() - 1
+      const reconnectText = await commandText(second, 'mcp-reconnect', 'demo')
+      expect(reconnectText).toContain('demo: connected')
+      expect(sse.refreshes()).toBe(refreshesBefore + 1)
+      expect(openUrlMock.mock.calls.length).toBe(connectsBefore)
+      expect(sse.authorizations()).toBe(1)
+      const refreshing = [...credentials.records.values()][0]!.payload as { tokens: { access_token: string } }
+      expect(refreshing.tokens.access_token).not.toBe(beforeManualRefresh)
+      expect(textOf(await second.invoke('mcp__demo__echo', { text: 'after-manual-reconnect' }))).toBe('echo:after-manual-reconnect')
+
+      // If the AS permanently rejects the refresh token, reconnect clears the
+      // dead grant and reports `authorizing`; it must not open a browser on
+      // its own. Only an explicit /mcp-auth starts the interactive flow.
+      const revoked = [...credentials.records.values()][0]!.payload as {
+        tokens: { refresh_token: string }
+        expiresAt: number
+      }
+      revoked.expiresAt = Date.now() - 1
+      revoked.tokens.refresh_token = 'refresh-revoked'
+      const opensBeforeRevoked = openUrlMock.mock.calls.length
+      const revokedText = await commandText(second, 'mcp-reconnect', 'demo')
+      expect(revokedText).toContain('demo: authorizing')
+      expect(revokedText).toContain('/mcp-auth demo')
+      expect(openUrlMock.mock.calls.length).toBe(opensBeforeRevoked)
+      const afterRevoked = [...credentials.records.values()][0]!.payload as { tokens?: unknown }
+      expect(afterRevoked.tokens).toBeUndefined()
     } finally {
       await second.dispose()
       await sse.close()

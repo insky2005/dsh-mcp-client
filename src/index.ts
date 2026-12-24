@@ -194,7 +194,7 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
 
   cleanups.push(ctx.commands.register({
     name: 'mcp-reconnect',
-    description: 'Reconnect a configured MCP server immediately.',
+    description: 'Reconnect a configured MCP server immediately (passive; does not start browser authorization).',
     input: { hint: '<serverName>' },
     handler: async (invocation) => {
       const serverName = invocation.rawInput.trim()

@@ -98,7 +98,7 @@ reconnect:
 
 - 监听 `credentials/reference-updated`：命中某个 server 配置里 `${credential:...}` 引用的凭据时，立即重建该 server 的连接（清掉退避计时器、重置尝试预算，重新解析模板），无需重载插件。
 - 监听 `credentials/record-updated`：OAuth grant 记录更新时，非连接态会立即重连；连接中时 token provider 会在每次请求读取最新 record，不会打断正在进行的调用。
-- `/mcp-reconnect <serverName>`：立即重试一次，并重置后续自动退避预算，适用于初次失败、已耗尽 `maxAttempts`、或想手动刷新连接的情况。成功后会重新 `tools/list` 并替换工具注册；如果 OAuth 需要授权，则仍显示 `authorizing`，应使用 `/mcp-auth`。
+- `/mcp-reconnect <serverName>`：立即重试一次，并重置后续自动退避预算，适用于初次失败、已耗尽 `maxAttempts`、或想手动刷新连接的情况。它只走被动授权：复用 access token，过期时用 refresh token 刷新，**不会打开浏览器**。成功后会重新 `tools/list` 并替换工具注册；如果 refresh token 被授权服务器拒绝，会清掉失效 grant 并显示 `authorizing`，此时再用 `/mcp-auth`。`/mcp-auth` 则始终是显式重新授权流程，即使当前 grant 仍有效也会清掉并打开浏览器。
 
 ## 凭据模板（v0.7）
 

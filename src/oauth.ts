@@ -8,6 +8,8 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   auth,
+  OAuthError,
+  OAuthErrorCode,
   refreshAuthorization,
   type AuthProvider,
   type FetchLike,
@@ -398,7 +400,19 @@ export class McpOAuth {
         })
         refreshed = { ...issued, issuer } as StoredOAuthTokens
         await this.saveTokens(serverUrl, refreshed)
-      })).catch((error: unknown) => {
+      })).catch(async (error: unknown) => {
+        const code = error instanceof OAuthError ? error.code : undefined
+        if (code === OAuthErrorCode.InvalidGrant || code === OAuthErrorCode.InvalidDpopProof) {
+          // The grant is permanently unusable. Clearing it turns the next
+          // passive reconnect into the explicit `authorizing` state rather
+          // than retrying the same dead refresh token until maxAttempts.
+          await this.clearTokens(serverUrl)
+          return
+        }
+        if (code === OAuthErrorCode.InvalidClient || code === OAuthErrorCode.UnauthorizedClient) {
+          await this.update(serverUrl, { clientInformation: undefined, tokens: undefined, expiresAt: undefined })
+          return
+        }
         throw new Error(`${this.prefix()}: OAuth token refresh failed: ${errorText(error)}`)
       })
       if (refreshed !== undefined) return refreshed.access_token

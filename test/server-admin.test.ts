@@ -179,6 +179,36 @@ describe('server-management admin API', () => {
     }
   })
 
+  it('accepts DSH Desktop forwarded requests that carry no Origin, but still refuses cross-site ones', async () => {
+    const h = harness()
+    try {
+      const initial = await call(h.route, 'GET')
+      const revision = (initial.json() as { revision: string }).revision
+      const body = { revision, action: 'reconnect', serverName: 'old' }
+
+      // DSH Desktop serves the page at dsh-app://app, then its authenticated
+      // forwarder strips Origin before the Host route receives the request.
+      const forwardedHeaders = adminHeaders()
+      delete (forwardedHeaders as Partial<typeof forwardedHeaders>).origin
+      const forwarded = await call(h.route, 'POST', body, forwardedHeaders)
+      expect(forwarded.status()).toBe(200)
+
+      // Keeping the desktop page origin is also same-origin.
+      const desktopOrigin = await call(h.route, 'POST', body, adminHeaders({ origin: 'dsh-app://app' }))
+      expect(desktopOrigin.status()).toBe(200)
+
+      // A browser-attached cross-site marker is still refused even without Origin.
+      const crossSite = await call(h.route, 'POST', body, { ...forwardedHeaders, 'sec-fetch-site': 'cross-site' })
+      expect(crossSite.status()).toBe(403)
+      const nullOrigin = await call(h.route, 'POST', body, adminHeaders({ origin: 'null' }))
+      expect(nullOrigin.status()).toBe(403)
+      const siblingScheme = await call(h.route, 'POST', body, adminHeaders({ origin: 'dsh-app://other' }))
+      expect(siblingScheme.status()).toBe(403)
+    } finally {
+      h.dispose()
+    }
+  })
+
   it('runs reconnect and authorize for configured servers only, with revision and duplicate checks', async () => {
     const log = { reconnect: [] as string[], authorize: [] as string[] }
     const h = harness(undefined, log)

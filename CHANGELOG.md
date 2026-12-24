@@ -15,6 +15,7 @@
 ### 修复
 
 - 管理界面改用需登录的同源管理 API（`/dsh-mcp-client/admin/servers`）与 `configEditor.editRow` 读写 `config.servers`，避免 `configForms` 仅发布 volatile 字段时显示 `unavailable`；保存后沿 Loader 正常路径重载连接。
+- 管理 API 的 Origin 校验兼容 DSH Desktop：桌面版从 `dsh-app://app` 加载页面，转发给 Host 时已剥离 Origin；现在缺失 Origin（仍要求已登录的 Peer 并拒绝 `Sec-Fetch-Site: cross-site`）和 `dsh-app://app` 都视作同源，修复界面里 Authorize 返回 `Cross-origin requests are not allowed.` 的问题。
 
 ## 0.9.0 — 2026-12-24
 

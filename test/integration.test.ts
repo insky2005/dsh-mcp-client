@@ -171,11 +171,14 @@ interface FakeConsentWebServer {
   server: UrlConsentWebServer
   routes: UrlConsentRoute[]
   open(href: string): { status: number; location?: string }
+  /** Let `webserver/request` middleware (used by OAuth's pre-routing callback) receive fake navigations. */
+  attach(harness: TestContext): void
 }
 
 /** A small webServer stand-in for exercising real UrlConsentBroker links. */
 function createConsentWebServer(origin = 'http://127.0.0.1:4321'): FakeConsentWebServer {
   const routes: UrlConsentRoute[] = []
+  let emitRequest: ((...args: unknown[]) => void) | undefined
   return {
     routes,
     server: {
@@ -188,10 +191,12 @@ function createConsentWebServer(origin = 'http://127.0.0.1:4321'): FakeConsentWe
         }
       },
     },
+    attach(harness) {
+      emitRequest = (...args) => harness.emit('webserver/request', ...args)
+    },
     open(href) {
       const target = new URL(href)
       const route = routes.find(item => target.pathname.startsWith(item.path))
-      if (route === undefined) throw new Error(`no URL consent route for ${href}`)
       let status = 0
       let location: string | undefined
       const response = {
@@ -202,7 +207,16 @@ function createConsentWebServer(origin = 'http://127.0.0.1:4321'): FakeConsentWe
         },
         end() { return this },
       } as unknown as ServerResponse
-      route.handler({ url: `${target.pathname}${target.search}`, method: 'GET', headers: { host: target.host } } as IncomingMessage, response)
+      const request = { url: `${target.pathname}${target.search}`, method: 'GET', headers: { host: target.host } } as IncomingMessage
+      if (route !== undefined) {
+        route.handler(request, response)
+      } else if (emitRequest !== undefined) {
+        let nextCalled = false
+        emitRequest(request, response, async () => { nextCalled = true })
+        if (status === 0 && nextCalled) throw new Error(`no URL consent route for ${href}`)
+      } else {
+        throw new Error(`no URL consent route for ${href}`)
+      }
       return { status, ...location === undefined ? {} : { location } }
     },
   }
@@ -436,7 +450,7 @@ describe('streamable-http server', () => {
   it('surfaces a 401 as a readable failed status without breaking activation', async () => {
     await withHttpServer('unauthorized', async (server) => {
       const h = createTestContext()
-      await apply(h.ctx, resolveConfig({ remote: httpConfig(server.url) }))
+      await apply(h.ctx, resolveConfig({ remote: httpConfig(server.url, { reconnect: { enabled: false } }) }))
       try {
         const text = await statusText(h)
         expect(text).toMatch(/^remote: failed: /m)
@@ -451,7 +465,7 @@ describe('streamable-http server', () => {
   it('keeps other servers working when one HTTP endpoint is unreachable', async () => {
     const h = createTestContext()
     await apply(h.ctx, resolveConfig({
-      down: httpConfig('http://127.0.0.1:1/mcp'),
+      down: httpConfig('http://127.0.0.1:1/mcp', { reconnect: { enabled: false } }),
       demo: stdioConfig('legacy'),
     }))
     try {
@@ -1661,6 +1675,93 @@ describe('credential templates with DSH ctx.credentials', () => {
   }, 30_000)
 })
 
+describe('initial connection retry and credential hot reload', () => {
+  it('retries an initial connection failure and registers tools after recovery', async () => {
+    const backend = await startFakeHttpServer('modern')
+    const proxy = await createSwitchableProxy(backend.url)
+    proxy.disable()
+    const h = createTestContext()
+    try {
+      await apply(h.ctx, resolveConfig({ demo: httpConfig(proxy.url, {
+        reconnect: { initialDelayMs: 20, maxDelayMs: 40, maxAttempts: 20 },
+      }) }))
+      expect(await statusText(h)).toMatch(/^demo: reconnecting /m)
+      expect(h.tools.size).toBe(0)
+      expect(h.resourceProviders.has('demo')).toBe(true)
+
+      proxy.enable()
+      await waitForStatus(h, /^demo: connected, \d+ tools$/m, 3_000)
+      await waitUntil(() => h.tools.has('mcp__demo__echo'), 3_000)
+      expect(textOf(await h.invoke('mcp__demo__echo', { text: 'after-initial-retry' }))).toBe('echo:after-initial-retry')
+    } finally {
+      await h.dispose()
+      await proxy.close()
+      await backend.close()
+    }
+  }, 30_000)
+
+  it('mcp-reconnect recovers manually after the automatic retry budget is exhausted', async () => {
+    const backend = await startFakeHttpServer('modern')
+    const proxy = await createSwitchableProxy(backend.url)
+    proxy.disable()
+    const h = createTestContext()
+    try {
+      await apply(h.ctx, resolveConfig({ demo: httpConfig(proxy.url, {
+        reconnect: { initialDelayMs: 5, maxDelayMs: 10, maxAttempts: 2 },
+      }) }))
+      await waitForStatus(h, /^demo: failed: /m, 3_000)
+      expect(h.tools.size).toBe(0)
+      expect(h.commands.get('mcp-reconnect')?.input?.hint).toBe('<serverName>')
+
+      proxy.enable()
+      const text = await commandText(h, 'mcp-reconnect', 'demo')
+      expect(text).toContain('demo: connected')
+      await waitUntil(() => h.tools.has('mcp__demo__echo'), 3_000)
+      expect(textOf(await h.invoke('mcp__demo__echo', { text: 'after-manual-reconnect' }))).toBe('echo:after-manual-reconnect')
+    } finally {
+      await h.dispose()
+      await proxy.close()
+      await backend.close()
+    }
+  }, 30_000)
+
+  it('reconnects when a referenced credential is supplied and again after it rotates', async () => {
+    const backend = await startFakeHttpServer('modern')
+    let token: string | undefined
+    const requiredHeaders: Record<string, string> = { authorization: 'Bearer first' }
+    const proxy = await createSwitchableProxy(backend.url, requiredHeaders)
+    const h = createTestContext({ credentials: {
+      async resolve(ref: string) {
+        return ref === 'ACME_TOKEN' && token !== undefined ? { value: token } : undefined
+      },
+    } })
+    try {
+      await apply(h.ctx, resolveConfig({ demo: httpConfig(proxy.url, {
+        headers: { Authorization: 'Bearer ${credential:ACME_TOKEN}' },
+        reconnect: { initialDelayMs: 5, maxDelayMs: 10, maxAttempts: 2 },
+      }) }))
+      await waitForStatus(h, /^demo: failed: /m, 3_000)
+      expect(h.tools.size).toBe(0)
+
+      token = 'first'
+      h.emit('credentials/reference-updated', 'ACME_TOKEN')
+      await waitForStatus(h, /^demo: connected, \d+ tools$/m, 3_000)
+      await waitUntil(() => h.tools.has('mcp__demo__echo'), 3_000)
+      expect(textOf(await h.invoke('mcp__demo__echo', { text: 'credential-supplied' }))).toBe('echo:credential-supplied')
+
+      token = 'rotated'
+      requiredHeaders.authorization = 'Bearer rotated'
+      h.emit('credentials/reference-updated', 'ACME_TOKEN')
+      await waitForStatus(h, /^demo: connected, \d+ tools$/m, 3_000)
+      expect(textOf(await h.invoke('mcp__demo__echo', { text: 'credential-rotated' }))).toBe('echo:credential-rotated')
+    } finally {
+      await h.dispose()
+      await proxy.close()
+      await backend.close()
+    }
+  }, 30_000)
+})
+
 describe('automatic reconnect policy', () => {
   it('doubles delays up to maxDelayMs and gives up after maxAttempts', async () => {
     const backend = await startFakeHttpServer('modern')
@@ -1700,6 +1801,7 @@ describe('OAuth for streamable-http', () => {
     // run the OAuth setup once both are available, instead of permanently
     // failing with "OAuth requires ctx.credentials".
     const first = createTestContext()
+    web.attach(first)
     let tokenBeforeRestart = ''
     try {
       await apply(first.ctx, resolveConfig({ demo: httpConfig(sse.mcpUrl, {
@@ -1738,6 +1840,12 @@ describe('OAuth for streamable-http', () => {
       expect(sse.tokenRequests()[0]?.grant_type).toBe('authorization_code')
       expect(sse.tokenRequests()[0]?.client_id).toMatch(/^test-client-/)
 
+      const oauthKey = [...credentials.records.keys()][0]!
+      const recordSpy = vi.spyOn(McpConnection.prototype, 'oauthRecordChanged')
+      first.emit('credentials/record-updated', oauthKey)
+      expect(recordSpy).toHaveBeenCalledTimes(1)
+      recordSpy.mockRestore()
+
       const records = [...credentials.records.values()]
       expect(records).toHaveLength(1)
       const payload = records[0]!.payload as {
@@ -1758,6 +1866,7 @@ describe('OAuth for streamable-http', () => {
     // restart; that must not invalidate the stored grant or open a browser.
     const restartedWeb = createConsentWebServer('http://127.0.0.1:4322')
     const second = createTestContext({ credentials, webServer: restartedWeb.server })
+    restartedWeb.attach(second)
     openUrlMock.mockClear()
     try {
       await apply(second.ctx, resolveConfig({ demo: httpConfig(sse.mcpUrl, { oauth: { scope: 'mcp:read' } }) }))
@@ -1807,6 +1916,7 @@ describe('OAuth for streamable-http', () => {
     const credentials = createOAuthCredentials()
     const web = createConsentWebServer()
     const h = createTestContext({ credentials, webServer: web.server })
+    web.attach(h)
     try {
       await apply(h.ctx, resolveConfig({ demo: httpConfig(oauth.mcpUrl, { oauth: { scope: 'mcp:read' } }) }))
       await waitForStatus(h, /^demo: authorizing /m)
@@ -1842,6 +1952,7 @@ describe('OAuth for streamable-http', () => {
     const credentials = createOAuthCredentials()
     const web = createConsentWebServer()
     const h = createTestContext({ credentials, webServer: web.server })
+    web.attach(h)
     try {
       await apply(h.ctx, resolveConfig({ demo: httpConfig(oauth.mcpUrl, {
         oauth: { authorizationTimeoutMs: 300 },

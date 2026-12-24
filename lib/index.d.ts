@@ -6,9 +6,9 @@
  * `ctx.tools` under `mcp__<serverName>__<rawName>`, exposes `/mcp-status`,
  * and tears all of it down through Cordis effects.
  *
- * v0.5 scope: tools + resources + prompts + form/URL elicitation + list
- * change subscriptions + `/mcp-status`, over stdio and Streamable HTTP. No
- * reconnect, OAuth, credential templates or tasks.
+ * The bundle covers tools, resources, prompts, form/URL elicitation, list
+ * changes, reconnect/manual reconnect, credential templates and OAuth, plus
+ * task polling and recovery, over stdio and Streamable HTTP.
  */
 import type { Context } from '@deepseek-ai/cordis';
 import { Config } from './config.js';

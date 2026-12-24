@@ -87,12 +87,18 @@ reconnect:
   maxAttempts: 10        # 一轮断线最多尝试次数，默认 10
 ```
 
-第 N 次尝试前等待 `min(maxDelayMs, initialDelayMs × 2^(N-1))` 毫秒。`maxAttempts` 次都失败后连接进入 `failed`，之后不会继续重试；重新加载插件会开始新一轮。首次启动连接失败仍和前几版一样直接显示 `failed`，不会自动重试。重连期间 `/mcp-status` 是 `reconnecting`，带当前 attempt、上限、下一次时间和最近错误。
+第 N 次尝试前等待 `min(maxDelayMs, initialDelayMs × 2^(N-1))` 毫秒。`maxAttempts` 次都失败后连接进入 `failed`，之后不会继续重试；重新加载插件会开始新一轮。**初次连接失败也进入同一套退避重试**：连接对象保留，`/mcp-status` 显示 `reconnecting`（带 attempt、上限、下一次时间和最近错误）；恢复成功后会把工具补注册进来。重连期间 `/mcp-status` 就是这套状态。
 
 - 重连使用全新的 SDK client / transport；成功后重新执行协商和 `tools/list`，整组替换该 server 的 DSH tools（新工具出现、旧工具消失都会反映），`/mcp-status` 的工具数也刷新。resource provider 保持同一个注册对象，内部改用新连接；`/mcp-prompt` 每次调用实时读取新连接，因此 resources / prompts 状态也随之恢复。2026 `listChanged` 订阅由新建的 client 重新打开。
 - **进行中的 task 不会因断线失败或取消**：task 跟随循环识别连接级错误后进入重连等待（期间暂停该调用的 `toolCallTimeoutMs` 计时），成功后对同一个 taskId 继续 `tasks/get`；legacy task 则继续 `tasks/result`。2026 的 taskIds `subscriptions/listen` 在重连后会尽量重新打开；通知仍只是唤醒信号，轮询照常兜底。
 - taskId 已持久化但未终结的 task 在每次重连成功后都会再次 resume；已在进行中的同 taskId follower 不会重复启动。重启恢复与断线恢复使用同一套 task 记录和去重逻辑。
 - 重连成功后 task 的最终结果仍由原工具调用返回（如果原调用还在等待）；进程重启后的最终结果仍可用 `/mcp-tasks` 查看。
+
+## 凭据热更新与手动重连
+
+- 监听 `credentials/reference-updated`：命中某个 server 配置里 `${credential:...}` 引用的凭据时，立即重建该 server 的连接（清掉退避计时器、重置尝试预算，重新解析模板），无需重载插件。
+- 监听 `credentials/record-updated`：OAuth grant 记录更新时，非连接态会立即重连；连接中时 token provider 会在每次请求读取最新 record，不会打断正在进行的调用。
+- `/mcp-reconnect <serverName>`：立即重试一次，并重置后续自动退避预算，适用于初次失败、已耗尽 `maxAttempts`、或想手动刷新连接的情况。成功后会重新 `tools/list` 并替换工具注册；如果 OAuth 需要授权，则仍显示 `authorizing`，应使用 `/mcp-auth`。
 
 ## 凭据模板（v0.7）
 

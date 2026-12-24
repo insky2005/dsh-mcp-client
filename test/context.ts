@@ -44,6 +44,8 @@ export interface TestContext {
   requestResource(server: string, request: McpResourceRequest, signal?: AbortSignal): Promise<unknown>
   /** Late-bind an optional service and wake Cordis-style `ctx.inject` waiters. */
   provideService(name: string, value: unknown): void
+  /** Emit a Cordis-style event to listeners registered by the plugin. */
+  emit(event: string, ...args: unknown[]): void
 }
 
 export function createTestContext(options: TestContextOptions = {}): TestContext {
@@ -54,6 +56,7 @@ export function createTestContext(options: TestContextOptions = {}): TestContext
   const warnings: string[] = []
   const providedServices = new Map<string, unknown>()
   const serviceWaiters = new Map<string, Set<() => void>>()
+  const eventListeners = new Map<string, Set<(...args: unknown[]) => void>>()
 
   const resourceService = options.resources === false
     ? undefined
@@ -115,6 +118,15 @@ export function createTestContext(options: TestContextOptions = {}): TestContext
       },
     },
     get: lookup,
+    on(event: string, listener: (...args: unknown[]) => void) {
+      let listeners = eventListeners.get(event)
+      if (listeners === undefined) {
+        listeners = new Set()
+        eventListeners.set(event, listeners)
+      }
+      listeners.add(listener)
+      return () => { listeners!.delete(listener) }
+    },
     inject(dependencies: string[], callback: (inner: Context) => unknown) {
       return new Promise<void>((resolve, reject) => {
         const ready = (): boolean => dependencies.every(dep => lookup(dep) !== undefined)
@@ -151,6 +163,9 @@ export function createTestContext(options: TestContextOptions = {}): TestContext
       if (waiters === undefined) return
       serviceWaiters.delete(name)
       for (const wake of [...waiters]) wake()
+    },
+    emit(event, ...args) {
+      for (const listener of [...(eventListeners.get(event) ?? [])]) listener(...args)
     },
     async dispose() {
       while (cleanups.length > 0) {

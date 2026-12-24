@@ -6,9 +6,9 @@
  * `ctx.tools` under `mcp__<serverName>__<rawName>`, exposes `/mcp-status`,
  * and tears all of it down through Cordis effects.
  *
- * v0.5 scope: tools + resources + prompts + form/URL elicitation + list
- * change subscriptions + `/mcp-status`, over stdio and Streamable HTTP. No
- * reconnect, OAuth, credential templates or tasks.
+ * The bundle covers tools, resources, prompts, form/URL elicitation, list
+ * changes, reconnect/manual reconnect, credential templates and OAuth, plus
+ * task polling and recovery, over stdio and Streamable HTTP.
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { Tool } from '@modelcontextprotocol/client'
@@ -21,6 +21,7 @@ import { UrlConsentBroker, type UrlConsentWebServer } from './url-consent.js'
 import {
   builtInConflictMessage,
   createStatusCommand,
+  renderStatuses,
   resourceConflictMessage,
   toolConflictMessage,
   type ServerState,
@@ -184,6 +185,29 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
           text: outcome === 'pending'
             ? `OAuth authorization started for ${serverName}. Complete it in the browser; /mcp-status shows progress.`
             : `OAuth authorization for ${serverName} is complete.`,
+        }
+      } catch (error) {
+        return { kind: 'error', text: describeError(error) }
+      }
+    },
+  }))
+
+  cleanups.push(ctx.commands.register({
+    name: 'mcp-reconnect',
+    description: 'Reconnect a configured MCP server immediately.',
+    input: { hint: '<serverName>' },
+    handler: async (invocation) => {
+      const serverName = invocation.rawInput.trim()
+      if (serverName === '') return { kind: 'error', text: 'Usage: /mcp-reconnect <serverName>' }
+      const connection = records.get(serverName)?.connection
+      if (connection === undefined) {
+        return { kind: 'error', text: `MCP server ${JSON.stringify(serverName)} is not configured or has no live connection.` }
+      }
+      try {
+        await connection.reconnectNow()
+        return {
+          kind: 'success',
+          text: `Reconnect attempt finished.\n${renderStatuses([{ name: serverName, status: connection.status }])}`,
         }
       } catch (error) {
         return { kind: 'error', text: describeError(error) }
@@ -437,5 +461,39 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
       ctx.logger.warn(`mcp-client(${serverName}): ${describeError(error)}`)
     }
   }))
+
+
+  // Credential services can change after plugin startup. Re-resolve the
+  // affected server immediately instead of waiting for the next manual reload.
+  const on = (ctx as unknown as {
+    on?: (event: string, listener: (payload: unknown) => void) => (() => void) | undefined
+  }).on
+  if (typeof on === 'function') {
+    const refsByServer = new Map<string, Set<string>>()
+    for (const serverName of serverNames) {
+      const refs = new Set(templatedFields(config.servers[serverName]!).flatMap(([value]) => credentialRefsIn(value)))
+      if (refs.size > 0) refsByServer.set(serverName, refs)
+    }
+    if (refsByServer.size > 0) {
+      const off = on.call(ctx, 'credentials/reference-updated', (payload) => {
+        const ref = String(payload)
+        for (const [serverName, refs] of refsByServer) {
+          if (refs.has(ref)) records.get(serverName)?.connection?.credentialsChanged()
+        }
+      })
+      if (typeof off === 'function') cleanups.push(off)
+    }
+    const hasOAuth = Object.values(config.servers).some(server => server.transport === 'streamable-http' && server.oauth !== undefined)
+    if (hasOAuth) {
+      const off = on.call(ctx, 'credentials/record-updated', (payload) => {
+        const key = String(payload)
+        for (const serverName of serverNames) {
+          const connection = records.get(serverName)?.connection
+          if (connection?.oauthCredentialKey === key) connection.oauthRecordChanged()
+        }
+      })
+      if (typeof off === 'function') cleanups.push(off)
+    }
+  }
 
 }

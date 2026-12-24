@@ -122,6 +122,9 @@ export declare class McpConnection {
     private readonly openAuthorizationUrl?;
     private reconnectTimer;
     private reconnectAttempts;
+    private reconnectAttemptPromise;
+    private reconnectNowPromise;
+    private authorizationInProgress;
     private disposed;
     private readonly connectionWaiters;
     private readonly activeTaskFollowers;
@@ -139,6 +142,21 @@ export declare class McpConnection {
     setToolCount(count: number): void;
     /** Protocol revision negotiated by the SDK, when connected. */
     get protocolVersion(): string | undefined;
+    /** Exposed so the plugin's credentials/record-updated listener can match this server. */
+    get oauthCredentialKey(): string | undefined;
+    /** A credential reference changed: rebuild an established/failed/reconnecting connection now. */
+    credentialsChanged(): void;
+    /**
+     * OAuth grant record changed. A connected transport reads the latest token
+     * from ctx.credentials on every request, so no disruptive reconnect is needed;
+     * when no connection is live, a newly supplied/updated record reconnects now.
+     */
+    oauthRecordChanged(): void;
+    private canReconnectNow;
+    /** Immediately retry the connection, resetting the automatic retry budget. */
+    reconnectNow(): Promise<void>;
+    private reconnectNowInternal;
+    private runReconnectAttempt;
     /** Format an error with every resolved or issued secret removed. */
     private safeText;
     /** Establish a fresh SDK generation and load its initial tools list. */
@@ -157,9 +175,9 @@ export declare class McpConnection {
     authorize(): Promise<'authorized' | 'pending'>;
     /**
      * Connect and list the server's tools. A successful connection installs the
-     * automatic reconnect supervisor. The initial attempt keeps the historical
-     * fail-fast behavior; reconnect retries only after an established session is
-     * lost.
+     * automatic reconnect supervisor. An initial failure also enters that same
+     * bounded backoff and returns an empty snapshot; the plugin's reconnected
+     * callback fills in tools when a retry succeeds.
      */
     connect(): Promise<Tool[]>;
     /** Close the current SDK client without disabling the supervisor. */

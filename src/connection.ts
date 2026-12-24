@@ -233,6 +233,9 @@ export class McpConnection {
   private readonly openAuthorizationUrl?: (url: string) => Promise<void>
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined
   private reconnectAttempts = 0
+  private reconnectAttemptPromise: Promise<void> | undefined
+  private reconnectNowPromise: Promise<void> | undefined
+  private authorizationInProgress = false
   private disposed = false
   private readonly connectionWaiters = new Set<(connected: boolean) => void>()
   private readonly activeTaskFollowers = new Set<string>()
@@ -380,6 +383,86 @@ export class McpConnection {
     }
   }
 
+  /** Exposed so the plugin's credentials/record-updated listener can match this server. */
+  get oauthCredentialKey(): string | undefined {
+    return this.oauth?.key
+  }
+
+  /** A credential reference changed: rebuild an established/failed/reconnecting connection now. */
+  credentialsChanged(): void {
+    if (this.disposed || !this.canReconnectNow()) return
+    void this.reconnectNow().catch((error) => {
+      this.onWarning?.(`mcp-client(${this.name}): credential-triggered reconnect failed: ${this.safeText(error)}`)
+    })
+  }
+
+  /**
+   * OAuth grant record changed. A connected transport reads the latest token
+   * from ctx.credentials on every request, so no disruptive reconnect is needed;
+   * when no connection is live, a newly supplied/updated record reconnects now.
+   */
+  oauthRecordChanged(): void {
+    if (this.disposed || this.oauth === undefined || this.oauth.hasPendingAuthorization) return
+    if (this.currentStatus.state === 'connected') return
+    this.credentialsChanged()
+  }
+
+  private canReconnectNow(): boolean {
+    if (this.disposed) return false
+    const state = this.currentStatus.state
+    if (state === 'connecting') return false
+    if (state === 'reconnecting' && this.reconnectTimer === undefined) return false
+    if (state === 'authorizing' && (this.authorizationInProgress || this.oauth?.hasPendingAuthorization === true)) return false
+    return true
+  }
+
+  /** Immediately retry the connection, resetting the automatic retry budget. */
+  reconnectNow(): Promise<void> {
+    if (this.disposed) return Promise.resolve()
+    if (this.reconnectNowPromise !== undefined) return this.reconnectNowPromise
+    const run = this.reconnectNowInternal().finally(() => {
+      if (this.reconnectNowPromise === run) this.reconnectNowPromise = undefined
+    })
+    this.reconnectNowPromise = run
+    return run
+  }
+
+  private async reconnectNowInternal(): Promise<void> {
+    if (this.disposed) return
+    if (this.oauth?.hasPendingAuthorization === true) {
+      throw new Error(`mcp-client(${this.name}): OAuth authorization is already in progress`)
+    }
+    const attempt = this.reconnectAttemptPromise
+    if (attempt !== undefined) {
+      await attempt
+      if (this.disposed) return
+      if (this.currentStatus.state === 'connected') return
+    }
+    if (this.reconnectTimer !== undefined) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = undefined
+    }
+    this.reconnectAttempts = 1
+    if (this.currentStatus.state === 'connected') {
+      this.currentStatus = {
+        state: 'reconnecting', attempt: 1, maxAttempts: this.config.reconnect.maxAttempts,
+        lastError: 'manual reconnect',
+      }
+    }
+    await this.closeCurrentClient()
+    if (this.disposed) return
+    await this.runReconnectAttempt()
+  }
+
+  private runReconnectAttempt(): Promise<void> {
+    if (this.reconnectAttemptPromise !== undefined) return this.reconnectAttemptPromise
+    const run = this.attemptReconnect().finally(() => {
+      if (this.reconnectAttemptPromise === run) this.reconnectAttemptPromise = undefined
+    })
+    this.reconnectAttemptPromise = run
+    return run
+  }
+
   /** Format an error with every resolved or issued secret removed. */
   private safeText(error: unknown): string {
     return this.redactor.redact(describeError(error))
@@ -437,8 +520,12 @@ export class McpConnection {
           this.onWarning?.(`mcp-client(${this.name}): could not open the OAuth authorization page: ${this.safeText(error)}`)
         })
       },
-      onAuthorized: () => { void this.connectAfterAuthorization() },
+      onAuthorized: () => {
+        this.authorizationInProgress = false
+        void this.connectAfterAuthorization()
+      },
       onFailed: (error) => {
+        this.authorizationInProgress = false
         if (this.disposed) return
         const text = this.safeText(error)
         this.currentStatus = { state: 'failed', error: text }
@@ -496,22 +583,31 @@ export class McpConnection {
     if (this.oauth === undefined) throw new Error(`mcp-client(${this.name}): OAuth is not configured`)
     if (this.oauthServerUrl === undefined) throw new Error(`mcp-client(${this.name}): OAuth endpoint is not resolved yet`)
     if (this.disposed) throw new Error(`mcp-client(${this.name}): connection is disposed`)
-    const acquired = await this.oauth.acquireToken(
-      this.oauthServerUrl,
-      this.lifecycleAbort.signal,
-      this.oauthCallbacks(),
-      true,
-    )
+    if (this.oauth.hasPendingAuthorization) throw new Error(`mcp-client(${this.name}): OAuth authorization is already in progress`)
+    this.authorizationInProgress = true
+    let acquired
+    try {
+      acquired = await this.oauth.acquireToken(
+        this.oauthServerUrl,
+        this.lifecycleAbort.signal,
+        this.oauthCallbacks(),
+        true,
+      )
+    } catch (error) {
+      this.authorizationInProgress = false
+      throw error
+    }
     if (acquired.kind === 'pending') return 'pending'
+    this.authorizationInProgress = false
     await this.connectAfterAuthorization()
     return 'authorized'
   }
 
   /**
    * Connect and list the server's tools. A successful connection installs the
-   * automatic reconnect supervisor. The initial attempt keeps the historical
-   * fail-fast behavior; reconnect retries only after an established session is
-   * lost.
+   * automatic reconnect supervisor. An initial failure also enters that same
+   * bounded backoff and returns an empty snapshot; the plugin's reconnected
+   * callback fills in tools when a retry succeeds.
    */
   async connect(): Promise<Tool[]> {
     try {
@@ -528,7 +624,12 @@ export class McpConnection {
       const text = this.safeText(error)
       this.currentStatus = { state: 'failed', error: text }
       await this.closeCurrentClient()
-      throw new Error(`mcp-client(${this.name}): connection failed: ${text}`, { cause: error })
+      // Initial failures get the same bounded backoff as lost established
+      // connections. Return the empty tool snapshot so the plugin keeps the
+      // connection object, registers its resources/commands, and the
+      // supervisor can fill tools in when a retry succeeds.
+      this.queueReconnect(text)
+      return []
     }
   }
 
@@ -576,7 +677,7 @@ export class McpConnection {
     this.onWarning?.(`mcp-client(${this.name}): reconnecting in ${delay}ms (attempt ${this.reconnectAttempts}/${policy.maxAttempts}): ${error}`)
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = undefined
-      void this.attemptReconnect()
+      void this.runReconnectAttempt()
     }, delay)
     this.reconnectTimer.unref?.()
   }

@@ -284,6 +284,9 @@ export class McpOAuth {
     this.redirectUri = broker.redirectUriFor(this.callbackPath)
   }
 
+  /** Whether an interactive browser flow currently owns this server's grant. */
+  get hasPendingAuthorization(): boolean { return this.pending !== undefined }
+
   /** Route every token read or written by this owner into the connection redactor. */
   setSecretSink(sink: (value: string | undefined) => void): this {
     this.secretSink = sink

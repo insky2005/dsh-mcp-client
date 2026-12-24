@@ -110,6 +110,8 @@ export declare class McpOAuth {
     private closed;
     private secretSink?;
     constructor(serverName: string, rawUrl: string, config: McpOAuthConfig, credentials: OAuthCredentialStore, broker: OAuthCallbackBroker);
+    /** Whether an interactive browser flow currently owns this server's grant. */
+    get hasPendingAuthorization(): boolean;
     /** Route every token read or written by this owner into the connection redactor. */
     setSecretSink(sink: (value: string | undefined) => void): this;
     private rememberRecordSecrets;

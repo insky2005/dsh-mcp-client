@@ -535,4 +535,11 @@ describe('MCP server management client page', () => {
       vi.unstubAllGlobals()
     }
   }, 30_000)
+
+  it('uses theme-aware primary button text and fill tokens for dark-mode contrast', () => {
+    const source = readFileSync(CLIENT_PATH, 'utf8')
+    expect(source).toContain('background:var(--dsw-alias-button-primary-fill, var(--dsw-alias-brand-primary))')
+    expect(source).toContain('color:var(--dsw-alias-label-primary-foreground, #fff)')
+    expect(source).not.toContain('mcp-ui-btn-primary { background:var(--dsw-alias-brand-primary); border-color:var(--dsw-alias-brand-primary); color:#fff; }')
+  })
 })

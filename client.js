@@ -524,8 +524,8 @@ window.__ModuleLoader__.load({
 .mcp-ui-btn:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-bg-layer-3)); }
 .mcp-ui-btn:focus-visible { outline:var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary)); outline-offset:2px; }
 .mcp-ui-btn:disabled { opacity:.55; cursor:default; }
-.mcp-ui-btn-primary { background:var(--dsw-alias-brand-primary); border-color:var(--dsw-alias-brand-primary); color:#fff; }
-.mcp-ui-btn-primary:hover:not(:disabled) { background:var(--dsw-alias-brand-primary); filter:brightness(1.08); }
+.mcp-ui-btn-primary { background:var(--dsw-alias-button-primary-fill, var(--dsw-alias-brand-primary)); border-color:var(--dsw-alias-button-primary-fill, var(--dsw-alias-brand-primary)); color:var(--dsw-alias-label-primary-foreground, #fff); }
+.mcp-ui-btn-primary:hover:not(:disabled) { background:var(--dsw-alias-button-primary-hover, var(--dsw-alias-brand-primary)); border-color:var(--dsw-alias-button-primary-hover, var(--dsw-alias-brand-primary)); filter:none; }
 .mcp-ui-btn-danger { color:var(--dsw-alias-state-error-primary); border-color:color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, var(--dsw-alias-border-l3)); }
 .mcp-ui-list { display:flex; flex-direction:column; gap:8px; margin:0; padding:0; list-style:none; }
 .mcp-ui-card { border:.5px solid var(--dsw-alias-border-l2); border-radius:10px; background:var(--dsw-alias-bg-layer-1); padding:12px 14px; display:flex; flex-direction:column; gap:6px; }

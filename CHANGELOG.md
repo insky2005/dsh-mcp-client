@@ -29,6 +29,7 @@
 - 重新设计插件图标：青色双拱 M 形连接标记与琥珀色端点。
 - 插件显示名改为 **MCP Connector** / **MCP 连接器**，并更新插件描述到 v0.8.0 能力。
 - 命令入口整合：`status`、`prompt`、`auth`、`reconnect`、`tasks`、`task-list` 统一为 `/mcp-connector <subcommand>`，旧 `/mcp-*` 命令不再注册。
+- 发布 tarball 统一输出到 `dist/`：新增 `.npmrc` 的 `pack-destination`，并在 `prepack` 中确保目录存在。
 
 ## 0.7.0 — 2026-12-23
 

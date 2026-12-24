@@ -5,3 +5,4 @@ _ref/
 *.tgz
 
 .DS_Store
+dist/

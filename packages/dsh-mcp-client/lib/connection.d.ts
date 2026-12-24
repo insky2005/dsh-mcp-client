@@ -1,0 +1,34 @@
+/**
+ * DSH-facing compatibility and wiring for one MCP server session.
+ * Protocol and lifecycle live in @insky2005/mcp-client-core; this class only
+ * maps DSH config, credentials, resource execution and client identity.
+ */
+import type { Agent } from '@deepseek-ai/dsh-agent';
+import type { McpResourceProvider } from '@deepseek-ai/dsh-mcp-resources';
+import type { ElicitRequest, ElicitResult, Tool } from '@modelcontextprotocol/client';
+import { McpSession, type ElicitationContext, type McpOAuth, type McpSessionClientInfo, type McpSessionEvents, type McpSessionOptions } from '@insky2005/mcp-client-core';
+import type { ServerConfig } from './config.js';
+import { type CredentialResolver } from './templates.js';
+export { OAuthAuthorizationRequiredError, createTransport } from '@insky2005/mcp-client-core';
+export type { ElicitationContext, McpResourceRequest, McpResourceProvider } from '@insky2005/mcp-client-core';
+/** DSH-specific options around the host-neutral core session. */
+export interface McpConnectionOptions {
+    elicit?: (request: ElicitRequest, signal: AbortSignal, agent: Agent | undefined, context: ElicitationContext) => Promise<ElicitResult>;
+    listChanged?: McpSessionOptions['listChanged'];
+    taskStore?: McpSessionOptions['taskStore'];
+    onWarning?: (message: string) => void;
+    /** Resolves DSH credential templates on every new connection attempt. */
+    credentials?: CredentialResolver;
+    /** The DSH adapter owns the browser opener and OAuth callback binding. */
+    oauth?: McpOAuth;
+    onReconnected?: (tools: Tool[]) => void;
+    openAuthorizationUrl?: (url: string) => Promise<void>;
+    clientInfo?: McpSessionClientInfo;
+    events?: McpSessionEvents;
+}
+/** The DSH adapter's connection object. All protocol methods come from Core. */
+export declare class McpConnection extends McpSession {
+    /** Provider shape expected by `ctx.mcpResources`. */
+    readonly dshResources: McpResourceProvider;
+    constructor(name: string, config: ServerConfig, options?: McpConnectionOptions);
+}

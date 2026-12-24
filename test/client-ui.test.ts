@@ -39,6 +39,10 @@ function loadClientFactory(): LoadedClient['factory'] {
 
 interface Harness {
   component: (props: { view: 'summary' | 'page' }) => React.ReactElement
+  mainPage: (props: Record<string, unknown>) => React.ReactElement
+  icon: (props: { size: number; active: boolean }) => React.ReactElement
+  sidebarEntry: { name: string; id: string; order: number; label: () => string }
+  mainEntry: { name: string; key: string }
   renderer: ReactTestRenderer
   calls: Array<{ ops: Array<{ op: string; path: string[]; value: unknown }>; revision: string }>
   actions: Array<{ action: string; serverName: string; revision: string }>
@@ -114,19 +118,38 @@ async function createHarness(initialServers: Record<string, unknown> = {
   }) as typeof fetch
 
   let component: Harness['component'] | undefined
+  let mainPage: Harness['mainPage'] | undefined
+  let icon: Harness['icon'] | undefined
+  let sidebarEntry: Harness['sidebarEntry'] | undefined
+  let mainEntry: Harness['mainEntry'] | undefined
   const plugin = factory(name => {
     if (name === 'react') return React
     throw new Error(`unexpected client require: ${name}`)
   })
+  const otherSlots: string[] = []
   plugin.apply({
     effect(fn: () => unknown) { return fn() },
     locale: { register: () => () => {} },
     slots: {
       inject: (_name: string, fn: () => unknown) => fn(),
-      register: (_options: unknown, value: Harness['component']) => { component = value; return () => {} },
+      register: (options: unknown, value: never) => {
+        const opts = options as Record<string, unknown>
+        if (opts.name === 'plugins.row.config') component = value
+        else if (opts.name === 'main') {
+          mainPage = value
+          mainEntry = opts as unknown as NonNullable<Harness['mainEntry']>
+        } else if (opts.name === 'sidebar.panellist') {
+          icon = value
+          sidebarEntry = opts as unknown as NonNullable<Harness['sidebarEntry']>
+        } else otherSlots.push(String(opts.name))
+        return () => {}
+      },
     },
   })
   if (component === undefined) throw new Error('row config slot did not capture a component')
+  if (mainPage === undefined || mainEntry === undefined) throw new Error('main slot did not capture a component')
+  if (icon === undefined || sidebarEntry === undefined) throw new Error('sidebar.panellist did not capture an icon')
+  expect(otherSlots).toEqual([])
   let renderer: ReactTestRenderer
   TestRenderer.act(() => {
     renderer = TestRenderer.create(React.createElement(component, { view: 'summary' }))
@@ -135,6 +158,10 @@ async function createHarness(initialServers: Record<string, unknown> = {
   await TestRenderer.act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
   return {
     component,
+    mainPage,
+    icon,
+    sidebarEntry,
+    mainEntry,
     renderer: renderer!,
     calls,
     actions,
@@ -328,6 +355,39 @@ describe('MCP server management client page', () => {
       expect(text(h.renderer)).toContain('authorization page for secure')
     } finally {
       await TestRenderer.act(async () => { h.renderer.unmount() })
+      h.restoreFetch()
+    }
+  }, 30_000)
+
+  it('registers a sidebar panel entry and renders the standalone MCP Connector page', async () => {
+    const h = await createHarness()
+    try {
+      expect(h.sidebarEntry).toMatchObject({ name: 'sidebar.panellist', id: 'mcp-connector', order: 30 })
+      expect(h.sidebarEntry.label()).toBe('MCP Connector')
+      expect(h.mainEntry).toMatchObject({ name: 'main', key: 'mcp-connector' })
+      const glyph = h.icon({ size: 18, active: false })
+      expect(glyph.type).toBe('svg')
+      expect(glyph.props.width).toBe(18)
+      expect(glyph.props.height).toBe(18)
+      expect(glyph.props['aria-hidden']).toBe(true)
+
+      await TestRenderer.act(async () => { h.renderer.unmount() })
+      let renderer: ReactTestRenderer
+      await TestRenderer.act(async () => {
+        renderer = TestRenderer.create(React.createElement(h.mainPage, {}))
+      })
+      await flush()
+      expect(text(renderer!)).toContain('MCP Connector')
+      expect(text(renderer!)).toContain('Manage MCP servers, view connection status and tools, and reconnect or authorize servers.')
+      expect(text(renderer!)).toContain('demo')
+      expect(text(renderer!)).toContain('Connected')
+      expect(text(renderer!)).toContain('Add server')
+      // The standalone page owns its one <h1>; the embedded manager adds no
+      // second page heading or nested scroll container.
+      expect(renderer!.root.findAllByType('h1')).toHaveLength(1)
+      expect(renderer!.root.findAllByType('h3')).toHaveLength(0)
+      await TestRenderer.act(async () => { renderer!.unmount() })
+    } finally {
       h.restoreFetch()
     }
   }, 30_000)

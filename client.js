@@ -7,6 +7,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'mcpConnectorSettings'
     const ROW_KEY = '@insky2005/dsh-mcp-client#insky2005-dsh-mcp-client'
+    const PANEL_ID = 'mcp-connector'
     const SERVER_ADMIN_PATH = '/dsh-mcp-client/admin/servers'
     const NAME_RE = /^[A-Za-z0-9_-]{1,32}$/
     const TEMPLATE_RE = /\$\{credential:[A-Za-z_][A-Za-z0-9_]*\}/
@@ -26,6 +27,9 @@ window.__ModuleLoader__.load({
       summary: '查看 MCP 服务器状态与 tools，并管理服务器。',
       title: 'MCP 服务器',
       description: '查看 MCP 服务器的连接状态和 tools，重连或授权，也可以添加、编辑或移除 server。',
+      sidebarLabel: 'MCP 连接器',
+      pageTitle: 'MCP Connector',
+      pageDescription: '管理 MCP 服务器，查看连接状态和 tools，并执行重连或授权。',
       add: '添加服务器',
       count: '已配置 {count} 台服务器',
       emptyTitle: '还没有配置 MCP 服务器。',
@@ -116,6 +120,9 @@ window.__ModuleLoader__.load({
       summary: 'View MCP server status and tools, and manage servers.',
       title: 'MCP servers',
       description: 'View connection status and tools, reconnect or authorize servers, and add, edit, or remove MCP servers.',
+      sidebarLabel: 'MCP Connector',
+      pageTitle: 'MCP Connector',
+      pageDescription: 'Manage MCP servers, view connection status and tools, and reconnect or authorize servers.',
       add: 'Add server',
       count: 'Configured servers: {count}',
       emptyTitle: 'No MCP servers configured.',
@@ -502,6 +509,11 @@ select.mcp-ui-input { width:auto; min-width:150px; }
 .mcp-ui-advanced[open] > summary { margin-bottom:10px; }
 .mcp-ui-actions-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 .mcp-ui-status { color:var(--dsw-alias-label-secondary); }
+.mcp-ui-page { height:100%; width:100%; flex:1; min-height:0; overflow-y:auto; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); }
+.mcp-ui-page-inner { width:100%; max-width:calc(960px + 2 * clamp(24px, 4vw, 48px)); margin:0 auto; padding:calc(28px + var(--dsh-frame-top-clearance, 0px)) clamp(24px, 4vw, 48px) 48px; box-sizing:border-box; display:flex; flex-direction:column; gap:20px; }
+.mcp-ui-page-head { display:flex; flex-direction:column; }
+.mcp-ui-page-title { margin:0; font-size:20px; font-weight:500; line-height:28px; }
+.mcp-ui-page-desc { margin:4px 0 0; color:var(--dsw-alias-label-secondary); font-size:13px; line-height:20px; }
 @media (prefers-reduced-motion: reduce) { .mcp-ui-root * { transition:none !important; } }
 `
 
@@ -703,10 +715,10 @@ select.mcp-ui-input { width:auto; min-width:150px; }
       // Poll the same-origin read API while the page is visible so those
       // states and the registered tool list stay current without a reload.
       useEffect(() => {
-        if (props.view !== 'page' || snapshot.status !== 'ready') return
+        if ((props.view !== 'page' && props.standalone !== true) || snapshot.status !== 'ready') return
         const timer = setInterval(() => { void configForm.refresh() }, 3000)
         return () => clearInterval(timer)
-      }, [configForm, props.view, snapshot.status])
+      }, [configForm, props.standalone, props.view, snapshot.status])
 
       const startAdd = useCallback(() => {
         setPendingRemove(null)
@@ -861,13 +873,19 @@ select.mcp-ui-input { width:auto; min-width:150px; }
       }
 
       const header = h('div', { className: 'mcp-ui-head', key: 'head' }, [
-        h('div', { key: 'copy' }, [
-          h('h3', { key: 'title', className: 'mcp-ui-title' }, t('title')),
-          h('p', { key: 'desc', className: 'mcp-ui-desc' }, t('description')),
-          snapshot.status === 'ready'
-            ? h('p', { key: 'count', className: 'mcp-ui-meta' }, t('count', { count: entries.length }))
-            : null,
-        ]),
+        h('div', { key: 'copy' }, props.standalone === true
+          ? [
+              snapshot.status === 'ready'
+                ? h('p', { key: 'count', className: 'mcp-ui-meta' }, t('count', { count: entries.length }))
+                : null,
+            ]
+          : [
+              h('h3', { key: 'title', className: 'mcp-ui-title' }, t('title')),
+              h('p', { key: 'desc', className: 'mcp-ui-desc' }, t('description')),
+              snapshot.status === 'ready'
+                ? h('p', { key: 'count', className: 'mcp-ui-meta' }, t('count', { count: entries.length }))
+                : null,
+            ]),
         h('button', {
           key: 'add',
           type: 'button',
@@ -1108,16 +1126,61 @@ select.mcp-ui-input { width:auto; min-width:150px; }
       inject: ['slots', 'locale'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, { zh, en }))
+        const t = typeof ctx.locale.bind === 'function' ? ctx.locale.bind(NS) : (key, params) => translate(undefined, key, params)
         const configForm = createRemoteConfigForm()
         ctx.effect(() => () => configForm.dispose())
         function McpConnectorSettingsPage(props) {
           return h(ServerManager, { ...props, configForm })
+        }
+        function McpConnectorPage(props) {
+          return h('div', { className: 'mcp-ui-page' }, [
+            h('div', { key: 'content', className: 'mcp-ui-page-inner' }, [
+              h('header', { key: 'head', className: 'mcp-ui-page-head', 'data-window-drag': true }, [
+                h('h1', { key: 'title', className: 'mcp-ui-page-title' }, t('pageTitle')),
+                h('p', { key: 'desc', className: 'mcp-ui-page-desc' }, t('pageDescription')),
+              ]),
+              h(ServerManager, { key: 'manager', ...props, configForm, standalone: true }),
+            ]),
+          ])
+        }
+        function McpConnectorIcon(props) {
+          const size = typeof props.size === 'number' ? props.size : 16
+          return h('svg', {
+            width: size,
+            height: size,
+            viewBox: '0 0 24 24',
+            fill: 'none',
+            'aria-hidden': true,
+          }, [
+            h('path', {
+              key: 'mark',
+              d: 'M5 19V9.6C5 6.7 6.9 4.7 9.4 4.7c1.6 0 2.6 1.3 2.6 3.5 0-2.2 1-3.5 2.6-3.5C17.1 4.7 19 6.7 19 9.6V19',
+              stroke: 'currentColor',
+              strokeWidth: 2.2,
+              strokeLinecap: 'round',
+              strokeLinejoin: 'round',
+            }),
+            h('circle', { key: 'left', cx: 5, cy: 19, r: 1.5, fill: 'currentColor' }),
+            h('circle', { key: 'right', cx: 19, cy: 19, r: 1.5, fill: 'currentColor' }),
+          ])
         }
         ctx.effect(() => ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
           name: 'plugins.row.config',
           key: ROW_KEY,
           locale: NS,
         }, McpConnectorSettingsPage)))
+        ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({
+          name: 'main',
+          key: PANEL_ID,
+          locale: NS,
+        }, McpConnectorPage)))
+        ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+          name: 'sidebar.panellist',
+          id: PANEL_ID,
+          order: 30,
+          locale: NS,
+          label: () => t('sidebarLabel'),
+        }, McpConnectorIcon)))
       },
     }
   },

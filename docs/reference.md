@@ -60,7 +60,7 @@ v0.8 仍**不支持**：`toolLoading: on-demand`、整个 server 的 `enabled` �
 
 ## 可视化服务器管理（v0.10.0）
 
-在 **插件** 页打开 **MCP Connector** 并进入配置页，会看到 MCP server 管理界面。它可以：
+侧边栏提供一个 **MCP Connector** 面板入口（`sidebar.panellist`），点击后直接在主内容区打开完整的 server 管理页，无需先进入插件页。它和 **插件** 页里的 **MCP Connector** 配置页使用同一个管理界面（`plugins.row.config`），两边改动会同步；独立页面有顶部标题和说明，内嵌配置页则使用插件页自己的标题。它可以：
 
 - 列出已配置的 servers，并显示 transport、目标和 OAuth 标记
 - 添加 / 编辑 / 删除 server（保存前确认删除）

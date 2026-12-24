@@ -64,6 +64,8 @@ export interface ElicitationAnswerOptions {
   waitForElicitationComplete?: (elicitationId: string) => Promise<void>
   /** Cancel the top-level MCP request that the waiting prompt belongs to. */
   cancelRequest?: () => void
+  /** Aborts when that top-level request settles (success, failure or cancel). */
+  requestSettled?: AbortSignal
 }
 
 /**
@@ -326,8 +328,10 @@ function startLegacyUrlWaiting(
   openUrl: (url: string) => Promise<void>,
   waitForElicitationComplete: (id: string) => Promise<void>,
   cancelRequest: (() => void) | undefined,
+  requestSettled: AbortSignal | undefined,
 ): void {
   const completed = waitForElicitationComplete(elicitationId)
+  const requestHasSettled = (): boolean => requestSettled?.aborted === true
   const question: AskUserQuestionItem = {
     id: 'mcp-elicitation-url-waiting',
     header: serverName === undefined
@@ -341,11 +345,16 @@ function startLegacyUrlWaiting(
   void (async () => {
     try {
       while (true) {
+        if (requestHasSettled()) return
         const questionAbort = new AbortController()
         const prompt = questioner.ask({
           questions: [question],
           ...agent === undefined ? {} : { agent },
-          signal: AbortSignal.any([signal, questionAbort.signal]),
+          signal: AbortSignal.any([
+            signal,
+            questionAbort.signal,
+            ...requestSettled === undefined ? [] : [requestSettled],
+          ]),
           timeoutMs,
         })
         let outcome: { kind: 'answer'; value: AskUserQuestionAnswer } | { kind: 'complete' }
@@ -355,10 +364,11 @@ function startLegacyUrlWaiting(
             completed.then(() => ({ kind: 'complete' as const })),
           ])
         } catch {
-          // Closing the waiting panel is a cancellation of the original MCP
-          // call, not just a hidden dialog: otherwise the tool stays pending
-          // until its (extended) deadline while no UI can still cancel it.
-          cancelRequest?.()
+          // If the original request settled, the prompt closes on its own;
+          // there is nothing left to cancel. Otherwise closing the waiting
+          // panel is a cancellation of the original MCP call, not just a
+          // hidden dialog.
+          if (!requestHasSettled()) cancelRequest?.()
           return
         }
         if (outcome.kind === 'complete') {
@@ -401,6 +411,7 @@ async function askUrlElicitation(
   elicitationId: string | undefined,
   waitForElicitationComplete: ((elicitationId: string) => Promise<void>) | undefined,
   cancelRequest: (() => void) | undefined,
+  requestSettled: AbortSignal | undefined,
 ): Promise<ElicitResult> {
   let url: URL
   try {
@@ -430,7 +441,7 @@ async function askUrlElicitation(
     if (elicitationId !== undefined && waitForElicitationComplete !== undefined) {
       startLegacyUrlWaiting(
         elicitationId, message, url, questioner, signal, agent, timeoutMs, serverName,
-        openUrl, waitForElicitationComplete, cancelRequest,
+        openUrl, waitForElicitationComplete, cancelRequest, requestSettled,
       )
     }
     return { action: 'accept' }
@@ -504,7 +515,7 @@ export async function answerElicitation(
       params.message, params.url, questioner, signal, agent,
       elicitationTimeoutFor(1, timeouts), options.acceptedUrls, options.openUrl ?? openExternalUrl,
       options.createUrlConsentLink, options.serverName, elicitationId, options.waitForElicitationComplete,
-      options.cancelRequest,
+      options.cancelRequest, options.requestSettled,
     )
   }
   if (params.mode !== undefined && params.mode !== 'form') {

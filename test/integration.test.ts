@@ -1234,6 +1234,32 @@ describe('elicitation', () => {
     }
   }, 30_000)
 
+  it('closes the waiting prompt when the tool settles without an elicitation completion notification', async () => {
+    let waitingSignal: AbortSignal | undefined
+    const questions = createUserQuestionsService((request) => {
+      const question = request.questions[0]!
+      if (question.id === 'mcp-elicitation-url-waiting') {
+        waitingSignal = request.signal
+        return new Promise<AskUserQuestionAnswer>((_resolve, reject) => {
+          request.signal?.addEventListener('abort', () => reject(new Error('waiting prompt closed')), { once: true })
+        })
+      }
+      return { answers: [{ id: question.id, selected: ['Accept'] }] }
+    })
+    const h = createTestContext({ userQuestions: questions.service, agent: TEST_AGENT })
+    const config = stdioConfig('legacy')
+    config.args = [FAKE, 'legacy', 'no-elicitation-complete']
+    await apply(h.ctx, resolveConfig({ demo: config }))
+    try {
+      const value = await h.invoke('mcp__demo__elicit_url')
+      expect((JSON.parse(textOf(value)) as { action: string }).action).toBe('accept')
+      expect(waitingSignal).toBeDefined()
+      expect(waitingSignal!.aborted).toBe(true)
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+
   it('reopens the URL from the legacy waiting prompt', async () => {
     let waitingAsks = 0
     const questions = createUserQuestionsService((request) => {

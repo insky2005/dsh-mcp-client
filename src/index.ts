@@ -256,6 +256,7 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
         acceptedUrls: context.acceptedUrls,
         waitForElicitationComplete: context.waitForElicitationComplete,
         cancelRequest: context.cancelRequest,
+        requestSettled: context.requestSettled,
         openUrl: openExternalUrl,
         serverName,
         ...urlConsentBroker === undefined ? {} : {

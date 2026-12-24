@@ -46,6 +46,8 @@ export interface ElicitationAnswerOptions {
     waitForElicitationComplete?: (elicitationId: string) => Promise<void>;
     /** Cancel the top-level MCP request that the waiting prompt belongs to. */
     cancelRequest?: () => void;
+    /** Aborts when that top-level request settles (success, failure or cancel). */
+    requestSettled?: AbortSignal;
 }
 /**
  * Elicitation budget: `max(minimumMs, questionCount * perQuestionMs)`.

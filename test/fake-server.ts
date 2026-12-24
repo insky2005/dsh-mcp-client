@@ -82,6 +82,8 @@ export interface FakeServerOptions {
   taskPollIntervalMs?: number
   /** Add a resources/read that answers with a 2026 CreateTaskResult. */
   taskRequests?: boolean
+  /** Simulate a legacy URL flow that returns directly without notifications/elicitation/complete. */
+  skipElicitationCompletion?: boolean
 }
 
 async function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -428,7 +430,9 @@ export function createFakeServer(options: FakeServerOptions = {}): McpServer {
     })
     if (result.action === 'accept') {
       await sleep(FAKE_URL_DELAY_MS, ctx.mcpReq.signal)
-      await server.server.createElicitationCompletionNotifier('test-elicitation')()
+      if (options.skipElicitationCompletion !== true) {
+        await server.server.createElicitationCompletionNotifier('test-elicitation')()
+      }
     }
     return { content: [{ type: 'text' as const, text: JSON.stringify(result) }] }
   })
@@ -658,5 +662,6 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
     listChanged: process.argv.includes('list-changed'),
     tasks: process.argv.includes('tasks'),
     taskRequests: process.argv.includes('task-requests'),
+    skipElicitationCompletion: process.argv.includes('no-elicitation-complete'),
   })
 }

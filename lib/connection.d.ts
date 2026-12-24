@@ -76,6 +76,8 @@ export interface ElicitationContext {
     waitForElicitationComplete(elicitationId: string): Promise<void>;
     /** Cancel the in-flight request(s) that initiated this elicitation. */
     cancelRequest(): void;
+    /** Aborts when one of the requests that opened this elicitation settles. */
+    requestSettled: AbortSignal | undefined;
 }
 /** Build the SDK transport for one resolved server config. */
 export declare function createTransport(config: ServerConfig, authProvider?: AuthProvider): Transport;

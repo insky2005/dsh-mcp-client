@@ -154,6 +154,8 @@ export interface ElicitationContext {
   waitForElicitationComplete(elicitationId: string): Promise<void>
   /** Cancel the in-flight request(s) that initiated this elicitation. */
   cancelRequest(): void
+  /** Aborts when one of the requests that opened this elicitation settles. */
+  requestSettled: AbortSignal | undefined
 }
 
 /** One in-flight request: its caller identity and its pausable wall-clock deadline. */
@@ -165,6 +167,8 @@ interface ActiveRequest {
   extendTimeout(ms: number): void
   /** Abort this request from a user-facing cancellation control. */
   cancel(): void
+  /** Aborts when this request succeeds, fails, times out or is cancelled. */
+  settled: AbortSignal
 }
 
 /** Build the SDK transport for one resolved server config. */
@@ -688,6 +692,7 @@ export class McpConnection {
 
     const timeoutMs = this.config.toolCallTimeoutMs
     const requestAbort = new AbortController()
+    const settled = new AbortController()
     let timedOut = false
     let cancelledByUser = false
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -723,6 +728,7 @@ export class McpConnection {
     const active: ActiveRequest = {
       ...agent === undefined ? {} : { agent },
       extendTimeout,
+      settled: settled.signal,
       cancel: () => {
         if (requestAbort.signal.aborted) return
         cancelledByUser = true
@@ -785,7 +791,9 @@ export class McpConnection {
       // A URL-mode waiting panel uses the request lifetime as its stop
       // signal. Aborting it here closes that panel when the request settles,
       // even if the server never sent a completion notification.
-      requestAbort.abort(new Error(`mcp-client(${this.name}): ${description} finished`))
+      const finished = new Error(`mcp-client(${this.name}): ${description} finished`)
+      settled.abort(finished)
+      requestAbort.abort(finished)
       if (this.activeRequests.size === 0) {
         this.acceptedUrlElicitations.clear()
         this.completedElicitationIds.clear()
@@ -831,6 +839,9 @@ export class McpConnection {
       )
     }
     const resumers = requests.map(request => request.pauseTimeout())
+    const requestSettled = requests.length === 0
+      ? undefined
+      : requests.length === 1 ? requests[0]!.settled : AbortSignal.any(requests.map(request => request.settled))
     let resumed = false
     return {
       agent: agents.values().next().value,
@@ -840,6 +851,7 @@ export class McpConnection {
         cancelRequest: () => {
           for (const request of requests) request.cancel()
         },
+        requestSettled,
       },
       extendTimeout: (ms: number) => {
         for (const request of this.activeRequests) request.extendTimeout(ms)

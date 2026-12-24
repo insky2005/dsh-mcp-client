@@ -12,7 +12,8 @@
       "default": "./lib/index.js"
     },
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.svg"
+    "./icon": "./icon.svg",
+    "./client": "./client.js"
   },
   "files": [
     "lib",
@@ -24,7 +25,8 @@
     "LICENSE",
     "docs/reference.md",
     "docs/adr/0001-tasks-extension.md",
-    "docs/releasing.md"
+    "docs/releasing.md",
+    "client.js"
   ],
   "engines": {
     "dsh": "^0.3.0-rc.4"
@@ -32,6 +34,13 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-plugin-manager"
+      ]
     }
   },
   "scripts": {
@@ -73,6 +82,8 @@
     "@deepseek-ai/schemastery": "^3.20.1",
     "@modelcontextprotocol/server": "2.6.0",
     "@types/node": "^24.0.0",
+    "react": "^19.3.1",
+    "react-test-renderer": "^19.3.1",
     "typescript": "^5.9.0",
     "vitest": "^3.2.4"
   },

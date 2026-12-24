@@ -1,0 +1,778 @@
+window.__ModuleLoader__.load({
+  id: '@insky2005/dsh-mcp-client',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    const { useCallback, useEffect, useState } = React
+
+    const NS = 'mcpConnectorSettings'
+    const ENTRY_ID = 'insky2005-dsh-mcp-client'
+    const ROW_KEY = '@insky2005/dsh-mcp-client#insky2005-dsh-mcp-client'
+    const NAME_RE = /^[A-Za-z0-9_-]{1,32}$/
+    const TEMPLATE_RE = /\$\{credential:[A-Za-z_][A-Za-z0-9_]*\}/
+
+    const DEFAULTS = {
+      toolCallTimeoutMs: 60000,
+      elicitationTimeoutMs: 300000,
+      elicitationQuestionTimeoutMs: 60000,
+      reconnectInitialDelayMs: 500,
+      reconnectMaxDelayMs: 30000,
+      reconnectMaxAttempts: 10,
+      oauthRequestTimeoutMs: 10000,
+      oauthAuthorizationTimeoutMs: 600000,
+    }
+
+    const zh = {
+      summary: '添加、编辑或移除 MCP 服务器。',
+      title: 'MCP 服务器',
+      description: '添加、编辑或移除外部 MCP 服务器。保存后更新插件配置并重新加载连接。',
+      add: '添加服务器',
+      count: '已配置 {count} 台服务器',
+      emptyTitle: '还没有配置 MCP 服务器。',
+      emptyHint: '添加一台服务器，选择 stdio 或 Streamable HTTP 连接。',
+      loading: '正在读取插件配置…',
+      unavailable: '当前无法读取此插件的配置。',
+      readOnly: '当前配置为只读，不能保存更改。',
+      edit: '编辑',
+      remove: '移除',
+      removeConfirm: '移除 “{name}”？',
+      removeHint: '保存后，这台服务器的连接和工具会被卸载。',
+      cancel: '取消',
+      save: '保存更改',
+      saving: '保存中…',
+      saved: '已保存。插件会使用新的配置重新加载连接。',
+      saveRejected: 'Host 拒绝了这次修改。请检查字段或查看配置错误。',
+      saveFailed: '保存失败：{error}',
+      addTitle: '添加服务器',
+      editTitle: '编辑服务器',
+      name: 'Server 名称',
+      nameHint: '1-32 位；可使用字母、数字、_ 和 -。',
+      transport: '连接方式',
+      transportStdio: 'stdio',
+      transportHttp: 'Streamable HTTP',
+      command: '命令',
+      commandHint: '启动 MCP server 的可执行文件路径或命令。',
+      args: '参数',
+      argsHint: '每行一个参数。',
+      cwd: '工作目录（可选）',
+      env: '环境变量',
+      envHint: '每行一个 KEY=value；支持 ${credential:NAME}。',
+      url: 'URL',
+      headers: 'HTTP Headers',
+      headersHint: '每行一个 Name: value；支持 ${credential:NAME}。',
+      oauthEnable: '启用 OAuth',
+      oauthHint: 'OAuth token 保存在 DSH credentials 中；启用时不能配置 Authorization header。',
+      oauthScope: 'Scope（可选）',
+      oauthClientId: 'Client ID（可选）',
+      advanced: '高级设置',
+      timeouts: '超时',
+      toolCallTimeout: 'Tool call timeout (ms)',
+      elicitationTimeout: 'Elicitation timeout (ms)',
+      elicitationQuestionTimeout: 'Elicitation 问题超时 (ms)',
+      reconnect: '自动重连',
+      reconnectEnabled: '启用自动重连',
+      reconnectInitialDelay: '初始重试延迟 (ms)',
+      reconnectMaxDelay: '最大重试延迟 (ms)',
+      reconnectMaxAttempts: '最大重试次数',
+      oauthRequestTimeout: 'OAuth 请求超时 (ms)',
+      oauthAuthorizationTimeout: 'OAuth 授权超时 (ms)',
+      errNameRequired: '请输入 Server 名称。',
+      errNamePattern: '名称需为 1-32 位字母、数字、_ 或 -。',
+      errNameConflict: '与现有 Server “{name}” 冲突（名称不能只差大小写、- 或 _）。',
+      errCommandRequired: '请输入命令。',
+      errUrlRequired: '请输入 URL。',
+      errUrlInvalid: '请输入有效的 http(s) URL，或使用 ${credential:NAME} 模板。',
+      errEnvLine: '环境变量第 {line} 行应为 KEY=value。',
+      errHeaderLine: 'Header 第 {line} 行应为 Name: value。',
+      errOAuthHeader: '启用 OAuth 时不能设置 Authorization header。',
+      errPositiveInt: '请输入正整数。',
+      errReconnectOrder: '初始重试延迟不能大于最大重试延迟。',
+    }
+
+    const en = {
+      summary: 'Add, edit, or remove MCP servers.',
+      title: 'MCP servers',
+      description: 'Add, edit, or remove external MCP servers. Saving updates the plugin configuration and reloads its connections.',
+      add: 'Add server',
+      count: 'Configured servers: {count}',
+      emptyTitle: 'No MCP servers configured.',
+      emptyHint: 'Add one and choose a stdio or Streamable HTTP connection.',
+      loading: 'Reading plugin configuration…',
+      unavailable: 'This plugin configuration is currently unavailable.',
+      readOnly: 'This configuration is read-only. Changes cannot be saved.',
+      edit: 'Edit',
+      remove: 'Remove',
+      removeConfirm: 'Remove “{name}”?',
+      removeHint: 'Saving removes this server connection and unloads its tools.',
+      cancel: 'Cancel',
+      save: 'Save changes',
+      saving: 'Saving…',
+      saved: 'Saved. The plugin will reload its connections with the new configuration.',
+      saveRejected: 'The Host rejected this change. Check the fields or the configuration error.',
+      saveFailed: 'Save failed: {error}',
+      addTitle: 'Add a server',
+      editTitle: 'Edit server',
+      name: 'Server name',
+      nameHint: '1–32 characters: letters, digits, _ or -.',
+      transport: 'Transport',
+      transportStdio: 'stdio',
+      transportHttp: 'Streamable HTTP',
+      command: 'Command',
+      commandHint: 'Executable path or command that starts the MCP server.',
+      args: 'Arguments',
+      argsHint: 'One argument per line.',
+      cwd: 'Working directory (optional)',
+      env: 'Environment',
+      envHint: 'One KEY=value per line; ${credential:NAME} is supported.',
+      url: 'URL',
+      headers: 'HTTP headers',
+      headersHint: 'One Name: value per line; ${credential:NAME} is supported.',
+      oauthEnable: 'Use OAuth',
+      oauthHint: 'OAuth tokens stay in DSH credentials. Do not set an Authorization header when OAuth is enabled.',
+      oauthScope: 'Scope (optional)',
+      oauthClientId: 'Client ID (optional)',
+      advanced: 'Advanced settings',
+      timeouts: 'Timeouts',
+      toolCallTimeout: 'Tool call timeout (ms)',
+      elicitationTimeout: 'Elicitation timeout (ms)',
+      elicitationQuestionTimeout: 'Elicitation question timeout (ms)',
+      reconnect: 'Automatic reconnect',
+      reconnectEnabled: 'Enable automatic reconnect',
+      reconnectInitialDelay: 'Initial retry delay (ms)',
+      reconnectMaxDelay: 'Maximum retry delay (ms)',
+      reconnectMaxAttempts: 'Maximum attempts',
+      oauthRequestTimeout: 'OAuth request timeout (ms)',
+      oauthAuthorizationTimeout: 'OAuth authorization timeout (ms)',
+      errNameRequired: 'Enter a server name.',
+      errNamePattern: 'Use 1–32 letters, digits, _ or -.',
+      errNameConflict: 'It conflicts with the existing server “{name}” (names may not differ only by case, - or _).',
+      errCommandRequired: 'Enter a command.',
+      errUrlRequired: 'Enter a URL.',
+      errUrlInvalid: 'Enter a valid http(s) URL or a ${credential:NAME} template.',
+      errEnvLine: 'Environment line {line} must be KEY=value.',
+      errHeaderLine: 'Header line {line} must be Name: value.',
+      errOAuthHeader: 'Do not set an Authorization header when OAuth is enabled.',
+      errPositiveInt: 'Enter a positive integer.',
+      errReconnectOrder: 'The initial retry delay cannot exceed the maximum retry delay.',
+    }
+
+    function isRecord(value) {
+      return typeof value === 'object' && value !== null && !Array.isArray(value)
+    }
+
+    function translate(t, key, params) {
+      if (typeof t === 'function') return t(key, params)
+      let message = en[key] || key
+      if (params !== undefined) {
+        for (const [name, value] of Object.entries(params)) {
+          message = message.split('{' + name + '}').join(String(value))
+        }
+      }
+      return message
+    }
+
+    function readServers(snapshot) {
+      const user = snapshot && snapshot.user
+      if (isRecord(user) && isRecord(user.servers)) return user.servers
+      const value = snapshot && snapshot.value
+      if (isRecord(value) && isRecord(value.servers)) return value.servers
+      return {}
+    }
+
+    function asText(value) {
+      return typeof value === 'string' ? value : ''
+    }
+
+    function asNumberText(value, fallback) {
+      return typeof value === 'number' && Number.isFinite(value) ? String(value) : String(fallback)
+    }
+
+    function formatPairs(text, separator) {
+      if (!isRecord(text)) return ''
+      return Object.entries(text)
+        .map(([key, value]) => separator === ':' ? `${key}: ${String(value)}` : `${key}=${String(value)}`)
+        .join('\n')
+    }
+
+    function parsePairs(text, separator) {
+      const value = {}
+      const lines = text.split(/\r?\n/)
+      for (let index = 0; index < lines.length; index += 1) {
+        const line = lines[index]
+        if (line.trim() === '') continue
+        const at = line.indexOf(separator)
+        if (at <= 0) return { errorLine: index + 1 }
+        const key = line.slice(0, at).trim()
+        if (key === '') return { errorLine: index + 1 }
+        value[key] = line.slice(at + 1).trim()
+      }
+      return { value }
+    }
+
+    function toDraft(name, server) {
+      const s = isRecord(server) ? server : {}
+      const reconnect = isRecord(s.reconnect) ? s.reconnect : {}
+      const oauth = isRecord(s.oauth) ? s.oauth : null
+      return {
+        name,
+        transport: s.transport === 'streamable-http' ? 'streamable-http' : 'stdio',
+        command: asText(s.command),
+        argsText: Array.isArray(s.args) ? s.args.map(String).join('\n') : '',
+        cwd: asText(s.cwd),
+        envText: formatPairs(s.env, '='),
+        url: asText(s.url),
+        headersText: formatPairs(s.headers, ':'),
+        oauthEnabled: oauth !== null,
+        oauthScope: asText(oauth && oauth.scope),
+        oauthClientId: asText(oauth && oauth.clientId),
+        oauthRequestTimeoutMs: asNumberText(oauth && oauth.requestTimeoutMs, DEFAULTS.oauthRequestTimeoutMs),
+        oauthAuthorizationTimeoutMs: asNumberText(oauth && oauth.authorizationTimeoutMs, DEFAULTS.oauthAuthorizationTimeoutMs),
+        reconnectEnabled: reconnect.enabled !== false,
+        reconnectInitialDelayMs: asNumberText(reconnect.initialDelayMs, DEFAULTS.reconnectInitialDelayMs),
+        reconnectMaxDelayMs: asNumberText(reconnect.maxDelayMs, DEFAULTS.reconnectMaxDelayMs),
+        reconnectMaxAttempts: asNumberText(reconnect.maxAttempts, DEFAULTS.reconnectMaxAttempts),
+        toolCallTimeoutMs: asNumberText(s.toolCallTimeoutMs, DEFAULTS.toolCallTimeoutMs),
+        elicitationTimeoutMs: asNumberText(s.elicitationTimeoutMs, DEFAULTS.elicitationTimeoutMs),
+        elicitationQuestionTimeoutMs: asNumberText(s.elicitationQuestionTimeoutMs, DEFAULTS.elicitationQuestionTimeoutMs),
+      }
+    }
+
+    function newDraft() {
+      return toDraft('', null)
+    }
+
+    function canonicalName(name) {
+      return name.toLowerCase().replace(/[-_]/g, '')
+    }
+
+    function parsePositiveInteger(text) {
+      const value = String(text).trim()
+      if (!/^\d+$/.test(value)) return undefined
+      const number = Number(value)
+      return Number.isSafeInteger(number) && number > 0 ? number : undefined
+    }
+
+    function validateAndBuild(draft, originalName, servers, t) {
+      const errors = {}
+      const name = draft.name.trim()
+      if (name === '') {
+        errors.name = translate(t, 'errNameRequired')
+      } else if (!NAME_RE.test(name)) {
+        errors.name = translate(t, 'errNamePattern')
+      } else {
+        const canonical = canonicalName(name)
+        const conflict = Object.keys(servers).find(key =>
+          key !== originalName && canonicalName(key) === canonical)
+        if (conflict !== undefined) errors.name = translate(t, 'errNameConflict', { name: conflict })
+      }
+
+      const isHttp = draft.transport === 'streamable-http'
+      let args = []
+      let env = {}
+      let headers = {}
+
+      if (!isHttp) {
+        if (draft.command.trim() === '') errors.command = translate(t, 'errCommandRequired')
+        args = draft.argsText.split(/\r?\n/).filter(line => line.trim() !== '')
+        const envResult = parsePairs(draft.envText, '=')
+        if (envResult.errorLine !== undefined) {
+          errors.env = translate(t, 'errEnvLine', { line: envResult.errorLine })
+        } else {
+          env = envResult.value
+        }
+      } else {
+        const url = draft.url.trim()
+        if (url === '') {
+          errors.url = translate(t, 'errUrlRequired')
+        } else if (!TEMPLATE_RE.test(url)) {
+          try {
+            const parsed = new URL(url)
+            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+              errors.url = translate(t, 'errUrlInvalid')
+            }
+          } catch {
+            errors.url = translate(t, 'errUrlInvalid')
+          }
+        }
+        const headersResult = parsePairs(draft.headersText, ':')
+        if (headersResult.errorLine !== undefined) {
+          errors.headers = translate(t, 'errHeaderLine', { line: headersResult.errorLine })
+        } else {
+          headers = headersResult.value
+        }
+      }
+
+      const readPositive = (text, field) => {
+        const number = parsePositiveInteger(text)
+        if (number === undefined) {
+          errors[field] = translate(t, 'errPositiveInt')
+          return undefined
+        }
+        return number
+      }
+
+      const toolCallTimeoutMs = readPositive(draft.toolCallTimeoutMs, 'toolCallTimeoutMs')
+      const elicitationTimeoutMs = readPositive(draft.elicitationTimeoutMs, 'elicitationTimeoutMs')
+      const elicitationQuestionTimeoutMs = readPositive(draft.elicitationQuestionTimeoutMs, 'elicitationQuestionTimeoutMs')
+      const reconnectInitialDelayMs = readPositive(draft.reconnectInitialDelayMs, 'reconnectInitialDelayMs')
+      const reconnectMaxDelayMs = readPositive(draft.reconnectMaxDelayMs, 'reconnectMaxDelayMs')
+      const reconnectMaxAttempts = readPositive(draft.reconnectMaxAttempts, 'reconnectMaxAttempts')
+      if (reconnectInitialDelayMs !== undefined && reconnectMaxDelayMs !== undefined
+        && reconnectInitialDelayMs > reconnectMaxDelayMs) {
+        errors.reconnectInitialDelayMs = translate(t, 'errReconnectOrder')
+      }
+
+      let oauth
+      if (isHttp && draft.oauthEnabled) {
+        if (Object.keys(headers).some(key => key.toLowerCase() === 'authorization')) {
+          errors.oauth = translate(t, 'errOAuthHeader')
+        }
+        const requestTimeoutMs = readPositive(draft.oauthRequestTimeoutMs, 'oauthRequestTimeoutMs')
+        const authorizationTimeoutMs = readPositive(draft.oauthAuthorizationTimeoutMs, 'oauthAuthorizationTimeoutMs')
+        oauth = {
+          ...(draft.oauthScope.trim() === '' ? {} : { scope: draft.oauthScope.trim() }),
+          ...(draft.oauthClientId.trim() === '' ? {} : { clientId: draft.oauthClientId.trim() }),
+          requestTimeoutMs,
+          authorizationTimeoutMs,
+        }
+      }
+
+      let config
+      if (isHttp) {
+        config = {
+          transport: 'streamable-http',
+          url: draft.url.trim(),
+          headers,
+          ...(oauth === undefined ? {} : { oauth }),
+          reconnect: {
+            enabled: draft.reconnectEnabled,
+            initialDelayMs: reconnectInitialDelayMs,
+            maxDelayMs: reconnectMaxDelayMs,
+            maxAttempts: reconnectMaxAttempts,
+          },
+          toolCallTimeoutMs,
+          elicitationTimeoutMs,
+          elicitationQuestionTimeoutMs,
+        }
+      } else {
+        config = {
+          transport: 'stdio',
+          command: draft.command.trim(),
+          args,
+          env,
+          ...(draft.cwd.trim() === '' ? {} : { cwd: draft.cwd.trim() }),
+          reconnect: {
+            enabled: draft.reconnectEnabled,
+            initialDelayMs: reconnectInitialDelayMs,
+            maxDelayMs: reconnectMaxDelayMs,
+            maxAttempts: reconnectMaxAttempts,
+          },
+          toolCallTimeoutMs,
+          elicitationTimeoutMs,
+          elicitationQuestionTimeoutMs,
+        }
+      }
+      return { errors, config }
+    }
+
+    function serverTarget(server) {
+      if (!isRecord(server)) return ''
+      if (server.transport === 'stdio') {
+        return [asText(server.command), ...(Array.isArray(server.args) ? server.args.map(String) : [])]
+          .filter(part => part !== '').join(' ')
+      }
+      return asText(server.url)
+    }
+
+    const CSS = `
+.mcp-ui-root { display:flex; flex-direction:column; gap:16px; color:var(--dsw-alias-label-primary); font-size:13px; line-height:20px; }
+.mcp-ui-root *, .mcp-ui-root *::before, .mcp-ui-root *::after { box-sizing:border-box; }
+.mcp-ui-head { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; flex-wrap:wrap; }
+.mcp-ui-title { margin:0; font-size:14px; font-weight:600; line-height:22px; }
+.mcp-ui-desc { margin:4px 0 0; color:var(--dsw-alias-label-secondary); font-size:12.5px; line-height:18px; }
+.mcp-ui-meta { color:var(--dsw-alias-label-tertiary); font-size:12px; margin-top:5px; }
+.mcp-ui-banner { border:.5px solid var(--dsw-alias-border-l2); border-radius:8px; padding:10px 12px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); display:flex; flex-direction:column; gap:2px; }
+.mcp-ui-banner[data-kind=error] { border-color:var(--dsw-alias-state-error-primary); color:var(--dsw-alias-state-error-primary); }
+.mcp-ui-banner[data-kind=success] { border-color:var(--dsw-alias-state-success-primary); color:var(--dsw-alias-state-success-primary); }
+.mcp-ui-btn { border:.5px solid var(--dsw-alias-border-l3); border-radius:7px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary); padding:5px 10px; font:inherit; font-size:12.5px; line-height:18px; cursor:pointer; white-space:nowrap; }
+.mcp-ui-btn:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-bg-layer-3)); }
+.mcp-ui-btn:focus-visible { outline:var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary)); outline-offset:2px; }
+.mcp-ui-btn:disabled { opacity:.55; cursor:default; }
+.mcp-ui-btn-primary { background:var(--dsw-alias-brand-primary); border-color:var(--dsw-alias-brand-primary); color:#fff; }
+.mcp-ui-btn-primary:hover:not(:disabled) { background:var(--dsw-alias-brand-primary); filter:brightness(1.08); }
+.mcp-ui-btn-danger { color:var(--dsw-alias-state-error-primary); border-color:color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, var(--dsw-alias-border-l3)); }
+.mcp-ui-list { display:flex; flex-direction:column; gap:8px; margin:0; padding:0; list-style:none; }
+.mcp-ui-card { border:.5px solid var(--dsw-alias-border-l2); border-radius:10px; background:var(--dsw-alias-bg-layer-1); padding:12px 14px; display:flex; flex-direction:column; gap:6px; }
+.mcp-ui-card-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; min-width:0; }
+.mcp-ui-name { color:var(--dsw-alias-label-primary); font-family:var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size:12.5px; overflow-wrap:anywhere; }
+.mcp-ui-badge { color:var(--dsw-alias-label-secondary); border:.5px solid var(--dsw-alias-border-l3); border-radius:5px; background:var(--dsw-alias-bg-layer-2); padding:1px 6px; font-size:11px; line-height:16px; white-space:nowrap; }
+.mcp-ui-badge-accent { color:var(--dsw-alias-brand-primary); border-color:color-mix(in srgb, var(--dsw-alias-brand-primary) 35%, var(--dsw-alias-border-l3)); }
+.mcp-ui-actions { display:flex; gap:6px; margin-left:auto; }
+.mcp-ui-target { margin:0; color:var(--dsw-alias-label-secondary); font-size:12.5px; line-height:18px; overflow-wrap:anywhere; }
+.mcp-ui-confirm { border-top:.5px solid var(--dsw-alias-border-l2); margin-top:4px; padding-top:8px; display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:12.5px; }
+.mcp-ui-confirm > span:first-child { flex:1 1 220px; }
+.mcp-ui-empty { border:.5px dashed var(--dsw-alias-border-l3); border-radius:10px; padding:28px 16px; color:var(--dsw-alias-label-secondary); display:flex; flex-direction:column; align-items:center; gap:6px; text-align:center; }
+.mcp-ui-empty strong { color:var(--dsw-alias-label-primary); font-size:13.5px; font-weight:500; }
+.mcp-ui-editor { border:.5px solid var(--dsw-alias-border-l3); border-radius:10px; background:var(--dsw-alias-bg-layer-1); padding:16px; display:flex; flex-direction:column; gap:12px; }
+.mcp-ui-editor-head { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.mcp-ui-editor-title { margin:0; font-size:14px; font-weight:600; line-height:22px; }
+.mcp-ui-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:12px 16px; }
+.mcp-ui-field { display:flex; flex-direction:column; gap:4px; min-width:0; }
+.mcp-ui-field-wide { grid-column:1 / -1; }
+.mcp-ui-label { font-size:12.5px; font-weight:500; }
+.mcp-ui-input { width:100%; border:.5px solid var(--dsw-alias-border-l3); border-radius:6px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary); font:inherit; font-size:12.5px; line-height:18px; padding:6px 8px; }
+.mcp-ui-input:focus-visible { outline:var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary)); outline-offset:1px; }
+.mcp-ui-input[aria-invalid=true] { border-color:var(--dsw-alias-state-error-primary); }
+textarea.mcp-ui-input { min-height:70px; resize:vertical; font-family:var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, Menlo, monospace)); line-height:18px; }
+select.mcp-ui-input { width:auto; min-width:150px; }
+.mcp-ui-hint { margin:0; color:var(--dsw-alias-label-tertiary); font-size:11.5px; line-height:17px; }
+.mcp-ui-error { margin:0; color:var(--dsw-alias-state-error-primary); font-size:11.5px; line-height:17px; }
+.mcp-ui-check { display:inline-flex; align-items:center; gap:6px; font-size:12.5px; }
+.mcp-ui-check input { accent-color:var(--dsw-alias-brand-primary); width:15px; height:15px; }
+.mcp-ui-section { border-top:.5px solid var(--dsw-alias-border-l2); padding-top:10px; display:flex; flex-direction:column; gap:8px; }
+.mcp-ui-section-title { margin:0; font-size:12.5px; font-weight:500; color:var(--dsw-alias-label-secondary); }
+.mcp-ui-advanced { border-top:.5px solid var(--dsw-alias-border-l2); padding-top:10px; }
+.mcp-ui-advanced > summary { cursor:pointer; color:var(--dsw-alias-label-secondary); font-size:12.5px; font-weight:500; }
+.mcp-ui-advanced[open] > summary { margin-bottom:10px; }
+.mcp-ui-actions-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.mcp-ui-status { color:var(--dsw-alias-label-secondary); }
+@media (prefers-reduced-motion: reduce) { .mcp-ui-root * { transition:none !important; } }
+`
+
+    function Field({ id, label, hint, error, wide, children }) {
+      return h('div', { className: 'mcp-ui-field' + (wide ? ' mcp-ui-field-wide' : '') }, [
+        h('label', { key: 'label', className: 'mcp-ui-label', htmlFor: id }, label),
+        React.cloneElement(children, { key: 'control' }),
+        hint === undefined ? null : h('p', { key: 'hint', className: 'mcp-ui-hint' }, hint),
+        error === undefined ? null : h('p', { key: 'error', className: 'mcp-ui-error', role: 'alert' }, error),
+      ])
+    }
+
+    function TextInput({ id, label, hint, error, value, onChange, textarea, type, placeholder, disabled }) {
+      const input = textarea === true
+        ? h('textarea', {
+            id,
+            className: 'mcp-ui-input',
+            value,
+            placeholder,
+            disabled,
+            'aria-invalid': error === undefined ? undefined : 'true',
+            onChange: event => onChange(event.target.value),
+          })
+        : h('input', {
+            id,
+            className: 'mcp-ui-input',
+            type: type || 'text',
+            value,
+            placeholder,
+            disabled,
+            'aria-invalid': error === undefined ? undefined : 'true',
+            onChange: event => onChange(event.target.value),
+          })
+      return h(Field, { id, label, hint, error, wide: textarea === true }, input)
+    }
+
+    function ServerManager(props) {
+      const t = useCallback((key, params) => translate(props.t, key, params), [props.t])
+      const configForm = props.configForm
+      const [snapshot, setSnapshot] = useState(() => configForm.getSnapshot())
+      const [editor, setEditor] = useState(null)
+      const [saving, setSaving] = useState(false)
+      const [notice, setNotice] = useState(null)
+      const [pendingRemove, setPendingRemove] = useState(null)
+
+      useEffect(() => {
+        const sync = () => setSnapshot(configForm.getSnapshot())
+        sync()
+        return configForm.subscribe(sync)
+      }, [configForm])
+
+      const servers = readServers(snapshot)
+      const entries = Object.entries(servers).sort(([left], [right]) => left.localeCompare(right))
+      const writable = snapshot.writable === true && snapshot.status === 'ready'
+
+      const startAdd = useCallback(() => {
+        setPendingRemove(null)
+        setNotice(null)
+        setEditor({ mode: 'add', originalName: null, draft: newDraft(), errors: {} })
+      }, [])
+
+      const startEdit = useCallback(name => {
+        setPendingRemove(null)
+        setNotice(null)
+        setEditor({ mode: 'edit', originalName: name, draft: toDraft(name, servers[name]), errors: {} })
+      }, [servers])
+
+      const cancelEditor = useCallback(() => {
+        if (saving) return
+        setEditor(null)
+        setNotice(null)
+      }, [saving])
+
+      const updateDraft = useCallback(patch => {
+        setEditor(previous => previous === null ? previous : ({ ...previous, draft: { ...previous.draft, ...patch }, errors: {} }))
+      }, [])
+
+      const saveEditor = useCallback(async () => {
+        if (editor === null || saving || !writable) return
+        const result = validateAndBuild(editor.draft, editor.originalName, servers, t)
+        if (Object.keys(result.errors).length > 0) {
+          setEditor(previous => previous === null ? previous : ({ ...previous, errors: result.errors }))
+          return
+        }
+        const nextServers = { ...servers }
+        if (editor.originalName !== null && editor.originalName !== editor.draft.name.trim()) {
+          delete nextServers[editor.originalName]
+        }
+        nextServers[editor.draft.name.trim()] = result.config
+        setSaving(true)
+        setNotice(null)
+        try {
+          const accepted = await configForm.mutate(
+            [{ op: 'set', path: ['servers'], value: nextServers }],
+            snapshot.revision,
+          )
+          if (!accepted) {
+            setNotice({ kind: 'error', text: t('saveRejected') })
+            return
+          }
+          setEditor(null)
+          setNotice({ kind: 'success', text: t('saved') })
+        } catch (error) {
+          setNotice({ kind: 'error', text: t('saveFailed', { error: String(error && error.message ? error.message : error) }) })
+        } finally {
+          setSaving(false)
+        }
+      }, [configForm, editor, saving, servers, snapshot.revision, t, writable])
+
+      const removeServer = useCallback(async name => {
+        if (saving || !writable) return
+        const nextServers = { ...servers }
+        delete nextServers[name]
+        setSaving(true)
+        setNotice(null)
+        try {
+          const accepted = await configForm.mutate(
+            [{ op: 'set', path: ['servers'], value: nextServers }],
+            snapshot.revision,
+          )
+          if (!accepted) {
+            setNotice({ kind: 'error', text: t('saveRejected') })
+            return
+          }
+          setPendingRemove(null)
+          if (editor !== null && editor.originalName === name) setEditor(null)
+          setNotice({ kind: 'success', text: t('saved') })
+        } catch (error) {
+          setNotice({ kind: 'error', text: t('saveFailed', { error: String(error && error.message ? error.message : error) }) })
+        } finally {
+          setSaving(false)
+        }
+      }, [configForm, editor, saving, servers, snapshot.revision, t, writable])
+
+      if (props.view === 'summary') {
+        return h('span', null, t('summary'))
+      }
+
+      const header = h('div', { className: 'mcp-ui-head', key: 'head' }, [
+        h('div', { key: 'copy' }, [
+          h('h3', { key: 'title', className: 'mcp-ui-title' }, t('title')),
+          h('p', { key: 'desc', className: 'mcp-ui-desc' }, t('description')),
+          snapshot.status === 'ready'
+            ? h('p', { key: 'count', className: 'mcp-ui-meta' }, t('count', { count: entries.length }))
+            : null,
+        ]),
+        h('button', {
+          key: 'add',
+          type: 'button',
+          className: 'mcp-ui-btn mcp-ui-btn-primary',
+          disabled: !writable || saving,
+          onClick: startAdd,
+        }, t('add')),
+      ])
+
+      if (snapshot.status === 'loading') {
+        return h('div', { className: 'mcp-ui-root' }, [
+          h('style', { key: 'style' }, CSS),
+          header,
+          h('p', { className: 'mcp-ui-status', key: 'loading' }, t('loading')),
+        ])
+      }
+      if (snapshot.status === 'unavailable') {
+        return h('div', { className: 'mcp-ui-root' }, [
+          h('style', { key: 'style' }, CSS),
+          header,
+          h('p', { className: 'mcp-ui-status', key: 'unavailable' }, t('unavailable')),
+        ])
+      }
+
+      const noticeNode = notice === null ? null : h('div', {
+        key: 'notice',
+        className: 'mcp-ui-banner',
+        'data-kind': notice.kind,
+        role: notice.kind === 'error' ? 'alert' : 'status',
+      }, notice.text)
+
+      const readOnlyNotice = !writable
+        ? h('div', { key: 'readonly', className: 'mcp-ui-banner', 'data-kind': 'error', role: 'status' }, t('readOnly'))
+        : null
+
+      const list = entries.length === 0
+        ? h('div', { key: 'empty', className: 'mcp-ui-empty' }, [
+            h('strong', { key: 'title' }, t('emptyTitle')),
+            h('span', { key: 'hint' }, t('emptyHint')),
+            h('button', {
+              type: 'button',
+              className: 'mcp-ui-btn mcp-ui-btn-primary',
+              disabled: !writable || saving,
+              onClick: startAdd,
+            }, t('add')),
+          ])
+        : h('div', { key: 'list', className: 'mcp-ui-list' }, entries.map(([name, server]) => {
+            const transport = isRecord(server) && server.transport === 'streamable-http' ? 'http' : 'stdio'
+            const oauth = isRecord(server) && isRecord(server.oauth)
+            return h('article', { key: name, className: 'mcp-ui-card' }, [
+              h('div', { key: 'head', className: 'mcp-ui-card-head' }, [
+                h('code', { key: 'name', className: 'mcp-ui-name' }, name),
+                h('span', { key: 'transport', className: 'mcp-ui-badge' }, t(transport === 'http' ? 'transportHttp' : 'transportStdio')),
+                oauth ? h('span', { key: 'oauth', className: 'mcp-ui-badge mcp-ui-badge-accent' }, 'OAuth') : null,
+                h('div', { key: 'actions', className: 'mcp-ui-actions' }, [
+                  h('button', {
+                    key: 'edit',
+                    type: 'button',
+                    className: 'mcp-ui-btn',
+                    disabled: !writable || saving,
+                    onClick: () => startEdit(name),
+                  }, t('edit')),
+                  h('button', {
+                    key: 'remove',
+                    type: 'button',
+                    className: 'mcp-ui-btn mcp-ui-btn-danger',
+                    disabled: !writable || saving,
+                    onClick: () => { setPendingRemove(name); setNotice(null) },
+                  }, t('remove')),
+                ]),
+              ]),
+              h('p', { key: 'target', className: 'mcp-ui-target' }, serverTarget(server)),
+              pendingRemove === name ? h('div', { key: 'confirm', className: 'mcp-ui-confirm' }, [
+                h('span', { key: 'text' }, [t('removeConfirm', { name }), ' ', t('removeHint')]),
+                h('button', {
+                  key: 'confirm',
+                  type: 'button',
+                  className: 'mcp-ui-btn mcp-ui-btn-danger',
+                  disabled: saving,
+                  onClick: () => void removeServer(name),
+                }, t('remove')),
+                h('button', {
+                  key: 'cancel',
+                  type: 'button',
+                  className: 'mcp-ui-btn',
+                  disabled: saving,
+                  onClick: () => setPendingRemove(null),
+                }, t('cancel')),
+              ]) : null,
+            ])
+          }))
+
+      function editorNode() {
+        if (editor === null) return null
+        const d = editor.draft
+        const e = editor.errors
+        const isHttp = d.transport === 'streamable-http'
+        const set = patch => updateDraft(patch)
+        return h('section', { key: 'editor', className: 'mcp-ui-editor', 'aria-labelledby': 'mcp-ui-editor-title' }, [
+          h('div', { key: 'head', className: 'mcp-ui-editor-head' }, [
+            h('h3', { key: 'title', id: 'mcp-ui-editor-title', className: 'mcp-ui-editor-title' }, t(editor.mode === 'add' ? 'addTitle' : 'editTitle')),
+            h('button', { key: 'cancel', type: 'button', className: 'mcp-ui-btn', disabled: saving, onClick: cancelEditor }, t('cancel')),
+          ]),
+          h('div', { key: 'grid', className: 'mcp-ui-grid' }, [
+            h(Field, { key: 'name', id: 'mcp-ui-name', label: t('name'), hint: t('nameHint'), error: e.name },
+              h('input', { id: 'mcp-ui-name', className: 'mcp-ui-input', value: d.name, disabled: saving, onChange: event => set({ name: event.target.value }) })),
+            h(Field, { key: 'transport', id: 'mcp-ui-transport', label: t('transport') },
+              h('select', {
+                id: 'mcp-ui-transport', className: 'mcp-ui-input', value: d.transport, disabled: saving,
+                onChange: event => set({ transport: event.target.value }),
+              }, [
+                h('option', { key: 'stdio', value: 'stdio' }, t('transportStdio')),
+                h('option', { key: 'http', value: 'streamable-http' }, t('transportHttp')),
+              ])),
+            isHttp
+              ? h(TextInput, { key: 'url', id: 'mcp-ui-url', label: t('url'), error: e.url, value: d.url, disabled: saving, onChange: value => set({ url: value }) })
+              : h(TextInput, { key: 'command', id: 'mcp-ui-command', label: t('command'), hint: t('commandHint'), error: e.command, value: d.command, disabled: saving, onChange: value => set({ command: value }) }),
+            isHttp
+              ? h(TextInput, { key: 'headers', id: 'mcp-ui-headers', label: t('headers'), hint: t('headersHint'), error: e.headers, value: d.headersText, disabled: saving, textarea: true, onChange: value => set({ headersText: value }) })
+              : h(TextInput, { key: 'args', id: 'mcp-ui-args', label: t('args'), hint: t('argsHint'), value: d.argsText, disabled: saving, textarea: true, onChange: value => set({ argsText: value }) }),
+            isHttp ? null : h(TextInput, { key: 'cwd', id: 'mcp-ui-cwd', label: t('cwd'), value: d.cwd, disabled: saving, onChange: value => set({ cwd: value }) }),
+            isHttp ? null : h(TextInput, { key: 'env', id: 'mcp-ui-env', label: t('env'), hint: t('envHint'), error: e.env, value: d.envText, disabled: saving, textarea: true, onChange: value => set({ envText: value }) }),
+            isHttp ? h('div', { key: 'oauth', className: 'mcp-ui-field mcp-ui-field-wide' }, [
+              h('label', { key: 'enable', className: 'mcp-ui-check' }, [
+                h('input', { key: 'box', id: 'mcp-ui-oauth-enabled', type: 'checkbox', checked: d.oauthEnabled, disabled: saving, onChange: event => set({ oauthEnabled: event.target.checked }) }),
+                h('span', { key: 'text' }, t('oauthEnable')),
+              ]),
+              h('p', { key: 'hint', className: 'mcp-ui-hint' }, t('oauthHint')),
+              e.oauth === undefined ? null : h('p', { key: 'error', className: 'mcp-ui-error', role: 'alert' }, e.oauth),
+              d.oauthEnabled ? h('div', { key: 'fields', className: 'mcp-ui-grid' }, [
+                h(TextInput, { key: 'scope', id: 'mcp-ui-oauth-scope', label: t('oauthScope'), value: d.oauthScope, disabled: saving, onChange: value => set({ oauthScope: value }) }),
+                h(TextInput, { key: 'client', id: 'mcp-ui-oauth-client', label: t('oauthClientId'), value: d.oauthClientId, disabled: saving, onChange: value => set({ oauthClientId: value }) }),
+              ]) : null,
+            ]) : null,
+          ]),
+          h('details', { key: 'advanced', className: 'mcp-ui-advanced' }, [
+            h('summary', { key: 'summary' }, t('advanced')),
+            h('div', { key: 'body', className: 'mcp-ui-section' }, [
+              h('p', { key: 'timeouts', className: 'mcp-ui-section-title' }, t('timeouts')),
+              h('div', { key: 'timeout-grid', className: 'mcp-ui-grid' }, [
+                h(TextInput, { key: 'tool', id: 'mcp-ui-tool-timeout', label: t('toolCallTimeout'), error: e.toolCallTimeoutMs, value: d.toolCallTimeoutMs, disabled: saving, onChange: value => set({ toolCallTimeoutMs: value }) }),
+                h(TextInput, { key: 'elic', id: 'mcp-ui-elic-timeout', label: t('elicitationTimeout'), error: e.elicitationTimeoutMs, value: d.elicitationTimeoutMs, disabled: saving, onChange: value => set({ elicitationTimeoutMs: value }) }),
+                h(TextInput, { key: 'question', id: 'mcp-ui-question-timeout', label: t('elicitationQuestionTimeout'), error: e.elicitationQuestionTimeoutMs, value: d.elicitationQuestionTimeoutMs, disabled: saving, onChange: value => set({ elicitationQuestionTimeoutMs: value }) }),
+              ]),
+              h('p', { key: 'reconnect', className: 'mcp-ui-section-title' }, t('reconnect')),
+              h('label', { key: 'reconnect-toggle', className: 'mcp-ui-check' }, [
+                h('input', { key: 'box', id: 'mcp-ui-reconnect-enabled', type: 'checkbox', checked: d.reconnectEnabled, disabled: saving, onChange: event => set({ reconnectEnabled: event.target.checked }) }),
+                h('span', { key: 'text' }, t('reconnectEnabled')),
+              ]),
+              h('div', { key: 'reconnect-grid', className: 'mcp-ui-grid' }, [
+                h(TextInput, { key: 'initial', id: 'mcp-ui-reconnect-initial', label: t('reconnectInitialDelay'), error: e.reconnectInitialDelayMs, value: d.reconnectInitialDelayMs, disabled: saving, onChange: value => set({ reconnectInitialDelayMs: value }) }),
+                h(TextInput, { key: 'max', id: 'mcp-ui-reconnect-max', label: t('reconnectMaxDelay'), error: e.reconnectMaxDelayMs, value: d.reconnectMaxDelayMs, disabled: saving, onChange: value => set({ reconnectMaxDelayMs: value }) }),
+                h(TextInput, { key: 'attempts', id: 'mcp-ui-reconnect-attempts', label: t('reconnectMaxAttempts'), error: e.reconnectMaxAttempts, value: d.reconnectMaxAttempts, disabled: saving, onChange: value => set({ reconnectMaxAttempts: value }) }),
+              ]),
+              isHttp && d.oauthEnabled ? h('div', { key: 'oauth-timeouts', className: 'mcp-ui-grid' }, [
+                h(TextInput, { key: 'request', id: 'mcp-ui-oauth-request', label: t('oauthRequestTimeout'), error: e.oauthRequestTimeoutMs, value: d.oauthRequestTimeoutMs, disabled: saving, onChange: value => set({ oauthRequestTimeoutMs: value }) }),
+                h(TextInput, { key: 'authorization', id: 'mcp-ui-oauth-auth', label: t('oauthAuthorizationTimeout'), error: e.oauthAuthorizationTimeoutMs, value: d.oauthAuthorizationTimeoutMs, disabled: saving, onChange: value => set({ oauthAuthorizationTimeoutMs: value }) }),
+              ]) : null,
+            ]),
+          ]),
+          h('div', { key: 'actions', className: 'mcp-ui-actions-row' }, [
+            h('button', { key: 'save', type: 'button', className: 'mcp-ui-btn mcp-ui-btn-primary', disabled: saving || !writable, onClick: () => void saveEditor() }, saving ? t('saving') : t('save')),
+            h('button', { key: 'cancel', type: 'button', className: 'mcp-ui-btn', disabled: saving, onClick: cancelEditor }, t('cancel')),
+          ]),
+        ])
+      }
+
+      return h('div', { className: 'mcp-ui-root' }, [
+        h('style', { key: 'style' }, CSS),
+        header,
+        noticeNode,
+        readOnlyNotice,
+        editorNode(),
+        list,
+      ])
+    }
+
+    return {
+      inject: ['slots', 'locale', 'configForms'],
+      apply(ctx) {
+        ctx.effect(() => ctx.locale.register(NS, { zh, en }))
+        const configForm = ctx.configForms.get(ENTRY_ID)
+        function McpConnectorSettingsPage(props) {
+          return h(ServerManager, { ...props, configForm })
+        }
+        ctx.effect(() => ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
+          name: 'plugins.row.config',
+          key: ROW_KEY,
+          locale: NS,
+        }, McpConnectorSettingsPage)))
+      },
+    }
+  },
+})

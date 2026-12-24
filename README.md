@@ -55,6 +55,10 @@ dsh plugin --profile desktop add ./dist/insky2005-dsh-mcp-client-0.10.0.tgz
 
 OAuth 的完整配置字段和行为见 [详细参考](docs/reference.md)。
 
+## 可视化配置
+
+在 **插件** 页打开 **MCP Connector**，进入它的配置页，可以添加、编辑或删除 MCP servers，并配置 stdio / Streamable HTTP、OAuth、超时和自动重连等选项。保存后插件会按新配置重新加载连接。
+
 ## 快速用法
 
 工具会自动注册为 `mcp__<serverName>__<rawName>`；resources 通过 DSH 的 `mcpResources` 提供，prompts 用命令加载。

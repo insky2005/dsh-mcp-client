@@ -58,6 +58,18 @@
 
 v0.8 仍**不支持**：`toolLoading: on-demand`、整个 server 的 `enabled` 开关、按 URI 的 `resources/subscribe` 更新通知。2026 Tasks 扩展和 2025-11-25 legacy Tasks 均已支持。
 
+## 可视化服务器管理（v0.10.0）
+
+在 **插件** 页打开 **MCP Connector** 并进入配置页，会看到 MCP server 管理界面。它可以：
+
+- 列出已配置的 servers，并显示 transport、目标和 OAuth 标记
+- 添加 / 编辑 / 删除 server（保存前确认删除）
+- 配置 `serverName`、stdio 的 `command` / `args` / `cwd` / `env`，或 HTTP 的 `url` / `headers`
+- 配置 HTTP OAuth、三类超时和 `reconnect` 四项设置
+- 用 `${credential:NAME}` 引用 DSH credentials，不在状态或错误文本中暴露解析后的值
+
+界面写入的就是 profile patch 里的 `config.servers`，保存通过 `ctx.configForms` 的配置修订与 Host 校验完成；Host 拒绝修改时界面会提示保存失败。配置保存后插件会重新加载连接。这里不提供连接状态或授权操作，请继续使用 `/mcp-connector status`、`/mcp-connector reconnect` 和 `/mcp-connector auth`。
+
 ## 自动重连（v0.7 起）
 
 每个已成功建立过的连接断开后，插件按 `reconnect` 策略进行有界指数退避重连：

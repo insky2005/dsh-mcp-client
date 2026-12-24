@@ -12,7 +12,7 @@ DSH 的 MCP 连接器插件。它通过官方 `@modelcontextprotocol/client` SDK
 dsh plugin --profile desktop add @insky2005/dsh-mcp-client
 ```
 
-需要固定版本时可以写 `@insky2005/dsh-mcp-client@0.10.0`。安装后输入 `/mcp-connector status` 查看连接状态。
+需要固定版本时可以写 `@insky2005/dsh-mcp-client@0.11.0`。安装后输入 `/mcp-connector status` 查看连接状态。
 
 也可以在 DSH 的 **插件 → 添加插件 → 安装第三方插件** 中输入包名 `@insky2005/dsh-mcp-client`。npm 包页面是 [npmjs.com/package/@insky2005/dsh-mcp-client](https://www.npmjs.com/package/@insky2005/dsh-mcp-client)，源码在 [github.com/insky2005/dsh-mcp-client](https://github.com/insky2005/dsh-mcp-client)。开发时如需从本地 tarball 安装，见下方[开发](#开发)。
 

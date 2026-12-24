@@ -317,7 +317,7 @@ MCP server 可以在 tool call、resource 请求或 prompt 请求期间请求用
 - `mcp__demo2025__elicit_url`：Accept 后显示 `waiting for completion` 等待面板；收到 completion notification 后自动关闭；`Reopen URL` / `Cancel tool call` 可用；后者会真正取消原始 MCP 调用。
 - detail 里的 URL consent 链接点击后直接作为 `accept` 回答，并关闭原来的问题面板。
 
-自动测试在 `test/integration.test.ts` 中覆盖同样的流程；版本号为 `0.10.0`。
+自动测试在 `test/integration.test.ts` 中覆盖同样的流程；版本号为 `0.11.0`。
 
 ### 2026-07-28 URL-mode 示例
 
@@ -514,7 +514,7 @@ npm install
 npm run build      # tsc，构建到 lib/
 npm test           # vitest，含 stdio 和 streamable-http 假服务器
 npm pack --dry-run   # tarball 目标目录由 .npmrc 指定为 dist/
-npm pack             # 输出 dist/insky2005-dsh-mcp-client-0.10.0.tgz
+npm pack             # 输出 dist/insky2005-dsh-mcp-client-0.11.0.tgz
 ```
 
 源码在 `src/`：`index.ts`（插件入口）、`config.ts`（配置 schema）、`config-transfer.ts`（mcp.json / JSON / YAML 导入导出与归一化）、`connection.ts`（官方 SDK 连接、重连 supervisor 与 tool/resource/prompt/elicitation 请求）、`templates.ts`（凭据模板解析/脱敏）、`oauth.ts`（OAuth callback 路由、凭据记录、刷新与授权流程）、`naming.ts`（公开工具名）、`tools.ts`（tools 桥接与事务性注册）、`prompts.ts`（`/mcp-connector prompt` 与 prompt 渲染）、`elicitation.ts`（elicitation schema → userQuestions 映射）、`status.ts`（`/mcp-connector status`）、`connector-command.ts`（统一命令入口）、`server-admin.ts`（管理 API）、`url-open.ts`（host 默认浏览器打开）、`url-consent.ts`（一次性 URL consent 路由）。测试使用官方 SDK 写的假 MCP server（`test/fake-server.ts`）：`modern` 只接受 2026 协议，`legacy` 走旧协议；它同时提供 text、blob、template、会失败的 resource，text、多角色、非文本内容的 prompts，以及 form / URL elicitation 与 MRTR 工具；HTTP 由 `createMcpHandler` / `legacyStatelessFallback` 提供。`test/oauth-server.ts` 是测试用的 OAuth authorization server + 受保护 MCP 代理；`test/legacy-task-server.ts` 提供 legacy Tasks 流程。

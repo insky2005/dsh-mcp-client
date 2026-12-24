@@ -2,7 +2,7 @@
 
 ## 版本推进约定
 
-详细流程见 [docs/releasing.md](docs/releasing.md)。这是本仓库的强制约定：
+详细流程见 [../agent-knowledge/releasing.md](../agent-knowledge/releasing.md)。这是本仓库的强制约定：
 
 - **开始任何一轮改动前先确定并写入下一个版本号**，不要在已经打过 tag 的版本号下继续开发。
   - 功能/行为变更：推进次版本号，例如 `0.9.0 → 0.10.0`

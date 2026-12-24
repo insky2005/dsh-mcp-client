@@ -108,4 +108,3 @@ DSH 专有设置（`enabled`、`disabledTools`、`reconnect`、超时和 `oauth`
 
 - [CHANGELOG.md](./CHANGELOG.md)：版本历史与发布说明
 - [docs/reference.md](./docs/reference.md)：完整配置、协议行为、状态说明与开发参考
-- [docs/releasing.md](./docs/releasing.md)：版本推进与发布约定

@@ -58,10 +58,10 @@ function httpConfig(url: string, extra: Record<string, unknown> = {}): Record<st
 }
 
 async function statusText(harness: TestContext): Promise<string> {
-  const definition = harness.commands.get('mcp-status')
-  if (definition === undefined) throw new Error('/mcp-status is not registered')
-  const result = await definition.handler({} as never)
-  if (result.kind !== 'success') throw new Error(`/mcp-status failed: ${result.text}`)
+  const definition = harness.commands.get('mcp-connector')
+  if (definition === undefined) throw new Error('/mcp-connector is not registered')
+  const result = await definition.handler({ rawInput: 'status', signal: new AbortController().signal } as never)
+  if (result.kind !== 'success') throw new Error(`/mcp-connector status failed: ${result.text}`)
   return result.text ?? ''
 }
 
@@ -339,11 +339,11 @@ async function runPromptCommand(
   rawInput: string,
   signal: AbortSignal = new AbortController().signal,
 ): Promise<{ result: Awaited<ReturnType<NonNullable<ReturnType<TestContext['commands']['get']>>['handler']>>; queued: QueuedPromptMessage[] }> {
-  const definition = harness.commands.get('mcp-prompt')
-  if (definition === undefined) throw new Error('/mcp-prompt is not registered')
+  const definition = harness.commands.get('mcp-connector')
+  if (definition === undefined) throw new Error('/mcp-connector is not registered')
   const queued: QueuedPromptMessage[] = []
   const agent = { followup(message: unknown) { queued.push(message as QueuedPromptMessage) } }
-  const result = await definition.handler({ agent, rawInput, signal } as never)
+  const result = await definition.handler({ agent, rawInput: `prompt ${rawInput}`, signal } as never)
   return { result, queued }
 }
 
@@ -549,7 +549,7 @@ describe('lifecycle', () => {
     const pid = Number(textOf(await h.invoke('mcp__demo__pid')))
     expect(pid).toBeGreaterThan(0)
     expect(h.tools.size).toBe(FAKE_TOOL_NAMES.length)
-    expect(h.commands.has('mcp-status')).toBe(true)
+    expect(h.commands.has('mcp-connector')).toBe(true)
 
     await h.dispose()
 
@@ -834,7 +834,7 @@ describe('prompts', () => {
     try {
       const empty = await runPromptCommand(h, '')
       expect(empty.result.kind).toBe('error')
-      expect(empty.result.text).toContain('Usage: /mcp-prompt')
+      expect(empty.result.text).toContain('Usage: /mcp-connector prompt')
 
       const badJson = await runPromptCommand(h, 'demo greeting not-json')
       expect(badJson.result.kind).toBe('error')
@@ -880,7 +880,7 @@ describe('prompts', () => {
     } finally {
       await h.dispose()
     }
-    expect(h.commands.has('mcp-prompt')).toBe(false)
+    expect(h.commands.has('mcp-connector')).toBe(false)
   }, 30_000)
 })
 
@@ -1549,7 +1549,7 @@ describe('taskId persistence and restart recovery', () => {
       await apply(second.ctx, resolveConfig({ demo: httpConfig(server.url) }))
       try {
         await waitUntil(() => disk.records().some(record => record.taskId === taskId && record.status === 'completed'), 5_000)
-        expect(await commandText(second, 'mcp-tasks')).toContain('slow-complete')
+        expect(await commandText(second, 'mcp-connector', 'tasks')).toContain('slow-complete')
       } finally {
         await second.dispose()
       }
@@ -1700,7 +1700,7 @@ describe('initial connection retry and credential hot reload', () => {
     }
   }, 30_000)
 
-  it('mcp-reconnect recovers manually after the automatic retry budget is exhausted', async () => {
+  it('/mcp-connector reconnect recovers manually after the automatic retry budget is exhausted', async () => {
     const backend = await startFakeHttpServer('modern')
     const proxy = await createSwitchableProxy(backend.url)
     proxy.disable()
@@ -1711,10 +1711,10 @@ describe('initial connection retry and credential hot reload', () => {
       }) }))
       await waitForStatus(h, /^demo: failed: /m, 3_000)
       expect(h.tools.size).toBe(0)
-      expect(h.commands.get('mcp-reconnect')?.input?.hint).toBe('<serverName>')
+      expect(h.commands.get('mcp-connector')?.input?.hint).toBe('<subcommand> [...args]')
 
       proxy.enable()
-      const text = await commandText(h, 'mcp-reconnect', 'demo')
+      const text = await commandText(h, 'mcp-connector', 'reconnect demo')
       expect(text).toContain('demo: connected')
       await waitUntil(() => h.tools.has('mcp__demo__echo'), 3_000)
       expect(textOf(await h.invoke('mcp__demo__echo', { text: 'after-manual-reconnect' }))).toBe('echo:after-manual-reconnect')
@@ -1813,12 +1813,12 @@ describe('OAuth for streamable-http', () => {
       first.provideService('webServer', web.server)
       await new Promise(resolve => setTimeout(resolve, 0))
       const passive = await waitForStatus(first, /^demo: authorizing /m)
-      expect(passive).toContain('run /mcp-auth demo')
+      expect(passive).toContain('run /mcp-connector auth demo')
       expect(passive).not.toContain('open http')
       expect(openUrlMock).not.toHaveBeenCalled()
 
-      expect(first.commands.get('mcp-auth')?.input?.hint).toBe('<serverName>')
-      const started = await commandText(first, 'mcp-auth', 'demo')
+      expect(first.commands.get('mcp-connector')?.input?.hint).toBe('<subcommand> [...args]')
+      const started = await commandText(first, 'mcp-connector', 'auth demo')
       expect(started).toContain('OAuth authorization started for demo')
       const status = await waitForStatus(first, /open https?:\/\//)
       const authorizationUrl = /open (https?:\/\/\S+)/.exec(status)?.[1]
@@ -1881,7 +1881,7 @@ describe('OAuth for streamable-http', () => {
       // no re-authorization and no unnecessary refresh.
       const opensBeforeValidReconnect = openUrlMock.mock.calls.length
       const refreshesBeforeValidReconnect = sse.refreshes()
-      const validReconnectText = await commandText(second, 'mcp-reconnect', 'demo')
+      const validReconnectText = await commandText(second, 'mcp-connector', 'reconnect demo')
       expect(validReconnectText).toContain('demo: connected')
       expect(openUrlMock.mock.calls.length).toBe(opensBeforeValidReconnect)
       expect(sse.refreshes()).toBe(refreshesBeforeValidReconnect)
@@ -1925,7 +1925,7 @@ describe('OAuth for streamable-http', () => {
       }
       const beforeManualRefresh = expiring.tokens.access_token
       expiring.expiresAt = Date.now() - 1
-      const reconnectText = await commandText(second, 'mcp-reconnect', 'demo')
+      const reconnectText = await commandText(second, 'mcp-connector', 'reconnect demo')
       expect(reconnectText).toContain('demo: connected')
       expect(sse.refreshes()).toBe(refreshesBefore + 1)
       expect(openUrlMock.mock.calls.length).toBe(connectsBefore)
@@ -1936,7 +1936,7 @@ describe('OAuth for streamable-http', () => {
 
       // If the AS permanently rejects the refresh token, reconnect clears the
       // dead grant and reports `authorizing`; it must not open a browser on
-      // its own. Only an explicit /mcp-auth starts the interactive flow.
+      // its own. Only an explicit /mcp-connector auth starts the interactive flow.
       const revoked = [...credentials.records.values()][0]!.payload as {
         tokens: { refresh_token: string }
         expiresAt: number
@@ -1944,9 +1944,9 @@ describe('OAuth for streamable-http', () => {
       revoked.expiresAt = Date.now() - 1
       revoked.tokens.refresh_token = 'refresh-revoked'
       const opensBeforeRevoked = openUrlMock.mock.calls.length
-      const revokedText = await commandText(second, 'mcp-reconnect', 'demo')
+      const revokedText = await commandText(second, 'mcp-connector', 'reconnect demo')
       expect(revokedText).toContain('demo: authorizing')
-      expect(revokedText).toContain('/mcp-auth demo')
+      expect(revokedText).toContain('/mcp-connector auth demo')
       expect(openUrlMock.mock.calls.length).toBe(opensBeforeRevoked)
       const afterRevoked = [...credentials.records.values()][0]!.payload as { tokens?: unknown }
       expect(afterRevoked.tokens).toBeUndefined()
@@ -1957,7 +1957,7 @@ describe('OAuth for streamable-http', () => {
     }
   }, 30_000)
 
-  it('forces a fresh browser authorization from /mcp-auth even when the current grant is still valid', async () => {
+  it('forces a fresh browser authorization from /mcp-connector auth even when the current grant is still valid', async () => {
     const backend = await startFakeHttpServer('modern')
     const oauth = await startOAuthProtectedServer(backend.url)
     const credentials = createOAuthCredentials()
@@ -1968,7 +1968,7 @@ describe('OAuth for streamable-http', () => {
       await apply(h.ctx, resolveConfig({ demo: httpConfig(oauth.mcpUrl, { oauth: { scope: 'mcp:read' } }) }))
       await waitForStatus(h, /^demo: authorizing /m)
       expect(openUrlMock).not.toHaveBeenCalled()
-      await commandText(h, 'mcp-auth', 'demo')
+      await commandText(h, 'mcp-connector', 'auth demo')
       const first = await waitForStatus(h, /open https?:\/\//)
       await approveOAuthInBrowser(/open (https?:\/\/\S+)/.exec(first)![1]!, web)
       await waitUntil(() => h.tools.has('mcp__demo__echo'), 5_000)
@@ -1977,7 +1977,7 @@ describe('OAuth for streamable-http', () => {
       // The grant is valid now. The explicit command must still clear it and
       // launch another browser authorization instead of silently returning.
       const opensBefore = openUrlMock.mock.calls.length
-      const text = await commandText(h, 'mcp-auth', 'demo')
+      const text = await commandText(h, 'mcp-connector', 'auth demo')
       expect(text).toContain('OAuth authorization started for demo')
       const second = await waitForStatus(h, /open https?:\/\//)
       expect(openUrlMock.mock.calls.length).toBe(opensBefore + 1)
@@ -2005,9 +2005,9 @@ describe('OAuth for streamable-http', () => {
         oauth: { authorizationTimeoutMs: 300 },
       }) }))
       const waiting = await waitForStatus(h, /^demo: authorizing /m)
-      expect(waiting).toContain('run /mcp-auth demo')
+      expect(waiting).toContain('run /mcp-connector auth demo')
       expect(openUrlMock).not.toHaveBeenCalled()
-      await commandText(h, 'mcp-auth', 'demo')
+      await commandText(h, 'mcp-connector', 'auth demo')
       const authorizing = await waitForStatus(h, /open https?:\/\//)
       expect(authorizing).toContain('open ')
       const failed = await waitForStatus(h, /^demo: failed: /m, 2_000)
@@ -2215,7 +2215,7 @@ describe('tasks extension cancellation and failure', () => {
 
 
 describe('legacy 2025 tasks/list', () => {
-  it('paginates tasks/list and exposes it through /mcp-task-list', async () => {
+  it('paginates tasks/list and exposes it through /mcp-connector task-list', async () => {
     const h = createTestContext()
     await apply(h.ctx, resolveConfig({ demo: {
       transport: 'stdio', command: process.execPath, args: [LEGACY_TASK_SERVER], toolCallTimeoutMs: 10_000,
@@ -2223,7 +2223,7 @@ describe('legacy 2025 tasks/list', () => {
     try {
       expect(textOf(await h.invoke('mcp__demo__legacy_task_echo'))).toContain('legacy-task-complete')
       expect(textOf(await h.invoke('mcp__demo__legacy_task_echo'))).toContain('legacy-task-complete')
-      const listing = await commandText(h, 'mcp-task-list')
+      const listing = await commandText(h, 'mcp-connector', 'task-list')
       expect(listing).toContain('demo: 2 tasks')
       expect(listing.match(/\[[a-z_]+\]/g)?.length).toBe(2)
       expect(listing).toContain('[completed]')
@@ -2316,6 +2316,40 @@ describe('legacy 2025 tasks', () => {
       expect(textOf(await h.invoke('mcp__demo__legacy_task_input'))).toContain('legacy-task-input:legacy-task-value')
       expect(questions.requests).toHaveLength(1)
       expect(questions.requests[0]!.questions[0]!.question).toContain('Provide a value for the legacy task.')
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
+})
+
+describe('/mcp-connector command', () => {
+  it('exposes a single router command with help, status filtering, and no legacy command entries', async () => {
+    const h = createTestContext()
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy') }))
+    try {
+      expect([...h.commands.keys()]).toEqual(['mcp-connector'])
+      expect(h.commands.get('mcp-connector')?.input?.hint).toBe('<subcommand> [...args]')
+      for (const legacy of ['mcp-status', 'mcp-prompt', 'mcp-auth', 'mcp-reconnect', 'mcp-tasks', 'mcp-task-list']) {
+        expect(h.commands.has(legacy)).toBe(false)
+      }
+
+      const help = await commandText(h, 'mcp-connector')
+      expect(help).toContain('Usage: /mcp-connector <subcommand> [...args]')
+      expect(help).toContain('status [serverName]')
+      expect(help).toContain('prompt <server> [prompt] [JSON arguments]')
+      expect(help).toContain('auth <serverName>')
+      expect(help).toContain('reconnect <serverName>')
+      expect(help).toContain('tasks [taskId | serverName fragment]')
+      expect(help).toContain('task-list [serverName]')
+      expect(await commandText(h, 'mcp-connector', 'help')).toBe(help)
+
+      expect(await commandText(h, 'mcp-connector', 'status demo')).toMatch(/^demo: connected, \d+ tools$/m)
+      expect(await commandText(h, 'mcp-connector', 'status missing')).toBe('No MCP servers matching "missing".')
+
+      const definition = h.commands.get('mcp-connector')!
+      const unknown = await definition.handler({ rawInput: 'unknown-command', signal: new AbortController().signal } as never)
+      expect(unknown.kind).toBe('error')
+      expect(unknown.kind === 'error' ? unknown.text : '').toContain('Unknown subcommand "unknown-command"')
     } finally {
       await h.dispose()
     }

@@ -1,5 +1,5 @@
 /**
- * `/mcp-prompt <server> <prompt> [JSON arguments]`.
+ * `/mcp-connector prompt <server> <prompt> [JSON arguments]`.
  *
  * MCP prompts are user-triggered conversation templates, so they are never
  * registered as model tools. The command fetches one through the connection
@@ -14,7 +14,7 @@ import type { GetPromptResult } from '@modelcontextprotocol/client';
 import type { McpConnection } from './connection.js';
 declare module '@deepseek-ai/dsh-llm' {
     interface MessageSourceMap {
-        /** A prompt returned by an external MCP server and queued by `/mcp-prompt`. */
+        /** A prompt returned by an external MCP server and queued by `/mcp-connector prompt`. */
         'mcp-prompt': {
             kind: 'mcp-prompt';
             server: string;
@@ -24,7 +24,7 @@ declare module '@deepseek-ai/dsh-llm' {
     }
 }
 /** Text shown when the command is called without usable arguments. */
-export declare const PROMPT_USAGE = "Usage: /mcp-prompt <server> <prompt> [JSON arguments]";
+export declare const PROMPT_USAGE = "Usage: /mcp-connector prompt <server> <prompt> [JSON arguments]";
 export interface PromptCommandOptions {
     serverNames: readonly string[];
     getConnection(serverName: string): McpConnection | undefined;
@@ -34,5 +34,5 @@ export interface PromptCommandOptions {
  * message. Every MCP message's role is kept as a visible label.
  */
 export declare function renderPromptMessages(serverName: string, promptName: string, result: GetPromptResult): ContentBlock[];
-/** Build the `/mcp-prompt` slash command definition. */
+/** Build the `/mcp-connector prompt` slash command definition. */
 export declare function createPromptCommand(options: PromptCommandOptions): CommandDefinition;

@@ -1,5 +1,5 @@
 /**
- * `/mcp-prompt <server> <prompt> [JSON arguments]`.
+ * `/mcp-connector prompt <server> <prompt> [JSON arguments]`.
  *
  * MCP prompts are user-triggered conversation templates, so they are never
  * registered as model tools. The command fetches one through the connection
@@ -16,7 +16,7 @@ import { describeError } from './errors.js'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
-    /** A prompt returned by an external MCP server and queued by `/mcp-prompt`. */
+    /** A prompt returned by an external MCP server and queued by `/mcp-connector prompt`. */
     'mcp-prompt': {
       kind: 'mcp-prompt'
       server: string
@@ -27,7 +27,7 @@ declare module '@deepseek-ai/dsh-llm' {
 }
 
 /** Text shown when the command is called without usable arguments. */
-export const PROMPT_USAGE = 'Usage: /mcp-prompt <server> <prompt> [JSON arguments]'
+export const PROMPT_USAGE = 'Usage: /mcp-connector prompt <server> <prompt> [JSON arguments]'
 
 export interface PromptCommandOptions {
   serverNames: readonly string[]
@@ -130,25 +130,25 @@ function errorResult(text: string): CommandResult {
   return { kind: 'error', text }
 }
 
-/** Build the `/mcp-prompt` slash command definition. */
+/** Build the `/mcp-connector prompt` slash command definition. */
 export function createPromptCommand(options: PromptCommandOptions): CommandDefinition {
   const { serverNames, getConnection } = options
 
   return {
-    name: 'mcp-prompt',
+    name: 'prompt',
     description: 'Load a prompt from an MCP server into the conversation.',
     input: { hint: '<server> <prompt> [JSON arguments]' },
     async handler(invocation) {
       const input = parsePromptInput(invocation.rawInput)
       if (input === undefined) {
-        return errorResult(`${PROMPT_USAGE}. Run /mcp-prompt <server> to list that server's prompts.`)
+        return errorResult(`${PROMPT_USAGE}. Run /mcp-connector prompt <server> to list that server's prompts.`)
       }
 
       const connection = getConnection(input.server)
       if (connection === undefined) {
         const configured = serverNames.length === 0 ? 'none' : serverNames.join(', ')
         return errorResult(
-          `MCP server "${input.server}" is not available. Configured servers: ${configured}. Run /mcp-status for details.`,
+          `MCP server "${input.server}" is not available. Configured servers: ${configured}. Run /mcp-connector status for details.`,
         )
       }
 

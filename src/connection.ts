@@ -10,7 +10,7 @@
  * `resources/templates/list`, `resources/read`), exposed through the shared
  * `@deepseek-ai/dsh-mcp-resources` tools.
  *
- * v0.3 adds prompt listing and retrieval for the `/mcp-prompt` command. Prompts
+ * v0.3 adds prompt listing and retrieval for the `/mcp-connector prompt` command. Prompts
  * are conversation templates, not model tools, and are never registered on
  * `ctx.tools`.
  *
@@ -362,12 +362,12 @@ export class McpConnection {
     }
   }
 
-  /** Latest connection state, read by `/mcp-status`. */
+  /** Latest connection state, read by `/mcp-connector status`. */
   get status(): ServerState {
     return this.currentStatus
   }
 
-  /** Update the tool count shown by `/mcp-status` after a list change. */
+  /** Update the tool count shown by `/mcp-connector status` after a list change. */
   setToolCount(count: number): void {
     if (this.currentStatus.state === 'connected') {
       this.currentStatus = { state: 'connected', tools: count }
@@ -478,12 +478,12 @@ export class McpConnection {
       this.oauthServerUrl = resolved.url
       // Connections never open the browser passively. Reuse an unexpired
       // access token or refresh it; an unrefreshable grant waits for the user
-      // to run `/mcp-auth <serverName>`.
+      // to run `/mcp-connector auth <serverName>`.
       const token = await this.oauth.tryAccessToken(resolved.url, this.lifecycleAbort.signal)
       if (token === undefined) {
         this.currentStatus = {
           state: 'authorizing',
-          lastError: `OAuth authorization is required — run /mcp-auth ${this.name}`,
+          lastError: `OAuth authorization is required — run /mcp-connector auth ${this.name}`,
         }
         throw new OAuthAuthorizationRequiredError()
       }
@@ -539,7 +539,7 @@ export class McpConnection {
   private async connectAfterAuthorization(): Promise<void> {
     if (this.disposed) return
     // Fresh authorization may be replacing a healthy older generation (the
-    // explicit `/mcp-auth` path). Close that client before publishing the new
+    // explicit `/mcp-connector auth` path). Close that client before publishing the new
     // one so its old listeners/subscriptions cannot linger.
     const old = this.client
     await Promise.resolve()
@@ -575,7 +575,7 @@ export class McpConnection {
   }
 
   /**
-   * Explicitly start browser authorization for this server (the `/mcp-auth`
+   * Explicitly start browser authorization for this server (the `/mcp-connector auth`
    * command). Resolves after the URL is opened and the callback is pending;
    * the background callback/token exchange then reconnects automatically.
    */

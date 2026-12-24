@@ -2,13 +2,15 @@
 
 本文件记录 `@insky2005/dsh-mcp-client` 的版本变化。更完整的配置与行为说明见 [README](./README.md) 和 [详细参考](./docs/reference.md)。
 
+> 0.8.0 起，原 `/mcp-*` 命令统一为 `/mcp-connector <subcommand>`；历史版本中的旧命令名保留当时的记录。
+
 ## 0.8.0 — 2026-12-24
 
 ### 新增
 
 - 初次连接失败也按 `reconnect` 策略进行有界指数退避重试；恢复后自动补注册工具。
 - 监听 `credentials/reference-updated` / `credentials/record-updated`，凭据补齐或轮换后无需重载插件即可重连。
-- 新增 `/mcp-reconnect <serverName>`：立即重试，重置重连预算，不主动启动浏览器授权。
+- 新增 `/mcp-connector reconnect <serverName>`：立即重试，重置重连预算，不主动启动浏览器授权。
 - 补充 OAuth 被动重连的回归覆盖：有效 grant、过期后 refresh、永久拒绝 refresh token 三种情况。
 
 ### 修复
@@ -16,17 +18,17 @@
 - URL elicitation 取消等待时中止原始 MCP 请求，而不是只隐藏提示。
 - URL waiting prompt 会在原始 MCP 调用结束时自动关闭（成功、失败、超时或取消），不依赖 `notifications/elicitation/complete` 到达。
 - 启动时等待可选的 `credentials` / `webServer` 服务就绪，不再因初始化顺序永久失败。
-- OAuth 重启时复用已保存的 grant，保持 passive；只有 `/mcp-auth` 才会强制发起新的浏览器授权。
-- `/mcp-auth` 补充 `serverName` 输入提示。
+- OAuth 重启时复用已保存的 grant，保持 passive；只有 `/mcp-connector auth` 才会强制发起新的浏览器授权。
 - 授权服务器返回 `invalid_grant` / `invalid_dpop_proof` 时清掉失效 token 并进入 `authorizing`，不再反复重试已失效的 refresh token。
 - OAuth 客户端失效（`invalid_client` / `unauthorized_client`）时清理不可用的客户端信息，便于重新授权。
 
 ### 变更
 
 - 客户端上报给 MCP 服务器的版本号更新为 `0.8.0`。
-- `/mcp-reconnect` 明确为被动重连：复用 access token，过期时静默刷新，不会自己打开浏览器。
+- `/mcp-connector reconnect` 明确为被动重连：复用 access token，过期时静默刷新，不会自己打开浏览器。
 - 重新设计插件图标：青色双拱 M 形连接标记与琥珀色端点。
 - 插件显示名改为 **MCP Connector** / **MCP 连接器**，并更新插件描述到 v0.8.0 能力。
+- 命令入口整合：`status`、`prompt`、`auth`、`reconnect`、`tasks`、`task-list` 统一为 `/mcp-connector <subcommand>`，旧 `/mcp-*` 命令不再注册。
 
 ## 0.7.0 — 2026-12-23
 

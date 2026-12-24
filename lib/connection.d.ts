@@ -10,7 +10,7 @@
  * `resources/templates/list`, `resources/read`), exposed through the shared
  * `@deepseek-ai/dsh-mcp-resources` tools.
  *
- * v0.3 adds prompt listing and retrieval for the `/mcp-prompt` command. Prompts
+ * v0.3 adds prompt listing and retrieval for the `/mcp-connector prompt` command. Prompts
  * are conversation templates, not model tools, and are never registered on
  * `ctx.tools`.
  *
@@ -136,9 +136,9 @@ export declare class McpConnection {
      * generations become inert because their `onclose` checks the current client.
      */
     private createClient;
-    /** Latest connection state, read by `/mcp-status`. */
+    /** Latest connection state, read by `/mcp-connector status`. */
     get status(): ServerState;
-    /** Update the tool count shown by `/mcp-status` after a list change. */
+    /** Update the tool count shown by `/mcp-connector status` after a list change. */
     setToolCount(count: number): void;
     /** Protocol revision negotiated by the SDK, when connected. */
     get protocolVersion(): string | undefined;
@@ -168,7 +168,7 @@ export declare class McpConnection {
     /** Retry the connection immediately after the browser flow stores a token. */
     private connectAfterAuthorization;
     /**
-     * Explicitly start browser authorization for this server (the `/mcp-auth`
+     * Explicitly start browser authorization for this server (the `/mcp-connector auth`
      * command). Resolves after the URL is opened and the callback is pending;
      * the background callback/token exchange then reconnects automatically.
      */

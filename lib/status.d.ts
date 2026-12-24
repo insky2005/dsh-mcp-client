@@ -1,5 +1,5 @@
 /**
- * In-memory server status and the `/mcp-status` slash command. Nothing here is
+ * In-memory server status and the `/mcp-connector status` slash command. Nothing here is
  * persisted: the command always renders the live state owned by this plugin
  * instance, so unloading the plugin removes both the state and the command.
  */
@@ -27,7 +27,7 @@ export type ServerState = {
     state: 'conflict';
     message: string;
 };
-/** One status row as rendered by `/mcp-status`. */
+/** One status row as rendered by `/mcp-connector status`. */
 export interface ServerStatusEntry {
     name: string;
     status: ServerState;
@@ -40,7 +40,7 @@ export declare function toolConflictMessage(name: string, reason: string): strin
 export declare function resourceConflictMessage(name: string, reason: string): string;
 /** Render one status row. */
 export declare function formatStatus({ name, status }: ServerStatusEntry): string;
-/** Render the whole `/mcp-status` response. */
+/** Render the whole `/mcp-connector status` response. */
 export declare function renderStatuses(entries: readonly ServerStatusEntry[]): string;
-/** Build the `/mcp-status` command definition. */
+/** Build the `/mcp-connector status` command definition. */
 export declare function createStatusCommand(getEntries: () => readonly ServerStatusEntry[]): CommandDefinition;

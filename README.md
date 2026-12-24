@@ -11,7 +11,7 @@ npm pack
 dsh plugin --profile desktop add ./insky2005-dsh-mcp-client-0.8.0.tgz
 ```
 
-也可以在 DSH 的 **插件 → 添加插件 → 安装第三方插件** 中选择本目录或 tarball。安装后输入 `/mcp-status` 查看连接状态。
+也可以在 DSH 的 **插件 → 添加插件 → 安装第三方插件** 中选择本目录或 tarball。安装后输入 `/mcp-connector status` 查看连接状态。
 
 ## 快速配置
 
@@ -58,16 +58,18 @@ OAuth 的完整配置字段和行为见 [详细参考](docs/reference.md)。
 
 工具会自动注册为 `mcp__<serverName>__<rawName>`；resources 通过 DSH 的 `mcpResources` 提供，prompts 用命令加载。
 
-| 命令 | 用途 |
-|---|---|
-| `/mcp-status` | 查看各 server 的状态、工具数、重连或授权信息 |
-| `/mcp-prompt <server> <prompt> [JSON]` | 加载 MCP prompt；只写 server 可列出 prompts |
-| `/mcp-auth <serverName>` | 强制重新走一遍 OAuth 浏览器授权 |
-| `/mcp-reconnect <serverName>` | 立即被动重连；复用或刷新已有 token，不主动打开浏览器 |
-| `/mcp-tasks [taskId 或 serverName 片段]` | 查看持久化的 MCP task 记录和最终结果 |
-| `/mcp-task-list [serverName]` | 查询支持 `tasks/list` 的 legacy server 任务列表 |
+所有管理操作统一通过 `/mcp-connector <subcommand>` 使用；不带参数或 `/mcp-connector help` 会列出子命令。
 
-连接失败会按 `reconnect` 策略退避重试，初次连接失败也相同。重试耗尽后可用 `/mcp-reconnect` 手动重试。URL elicitation 会在 `userQuestions` 中询问是否打开链接，并在等待服务器确认时提供重新打开或取消工具调用的选项。
+| 子命令 | 用途 |
+|---|---|
+| `status [serverName]` | 查看各 server 的状态、工具数、重连或授权信息 |
+| `prompt <server> [prompt] [JSON]` | 加载 MCP prompt；只写 server 可列出 prompts |
+| `auth <serverName>` | 强制重新走一遍 OAuth 浏览器授权 |
+| `reconnect <serverName>` | 立即被动重连；复用或刷新已有 token，不主动打开浏览器 |
+| `tasks [taskId 或 serverName 片段]` | 查看持久化的 MCP task 记录和最终结果 |
+| `task-list [serverName]` | 查询支持 `tasks/list` 的 legacy server 任务列表 |
+
+连接失败会按 `reconnect` 策略退避重试，初次连接失败也相同。重试耗尽后可用 `/mcp-connector reconnect <serverName>` 手动重试。URL elicitation 会在 `userQuestions` 中询问是否打开链接，并在等待服务器确认时提供重新打开或取消工具调用的选项。
 
 当前不支持：`toolLoading: on-demand`、按 server 关闭的 `enabled` 开关、按 URI 的 `resources/subscribe`。
 

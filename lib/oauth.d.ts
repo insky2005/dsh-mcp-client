@@ -82,7 +82,7 @@ export interface OAuthPendingResult {
 }
 export type OAuthAcquireResult = OAuthTokenResult | OAuthPendingResult;
 export interface OAuthCallbacks {
-    /** The browser should be opened at this URL and `/mcp-status` should show it. */
+    /** The browser should be opened at this URL and `/mcp-connector status` should show it. */
     onAuthorizationUrl(url: string): void;
     /** The callback + token exchange completed and a fresh token is stored. */
     onAuthorized(): void;

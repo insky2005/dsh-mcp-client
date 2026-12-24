@@ -70,18 +70,18 @@ reconnect:
   maxAttempts: 10        # 一轮断线最多尝试次数，默认 10
 ```
 
-第 N 次尝试前等待 `min(maxDelayMs, initialDelayMs × 2^(N-1))` 毫秒。`maxAttempts` 次都失败后连接进入 `failed`，之后不会继续重试；重新加载插件会开始新一轮。**初次连接失败也进入同一套退避重试**：连接对象保留，`/mcp-status` 显示 `reconnecting`（带 attempt、上限、下一次时间和最近错误）；恢复成功后会把工具补注册进来。重连期间 `/mcp-status` 就是这套状态。
+第 N 次尝试前等待 `min(maxDelayMs, initialDelayMs × 2^(N-1))` 毫秒。`maxAttempts` 次都失败后连接进入 `failed`，之后不会继续重试；重新加载插件会开始新一轮。**初次连接失败也进入同一套退避重试**：连接对象保留，`/mcp-connector status` 显示 `reconnecting`（带 attempt、上限、下一次时间和最近错误）；恢复成功后会把工具补注册进来。重连期间 `/mcp-connector status` 就是这套状态。
 
-- 重连使用全新的 SDK client / transport；成功后重新执行协商和 `tools/list`，整组替换该 server 的 DSH tools（新工具出现、旧工具消失都会反映），`/mcp-status` 的工具数也刷新。resource provider 保持同一个注册对象，内部改用新连接；`/mcp-prompt` 每次调用实时读取新连接，因此 resources / prompts 状态也随之恢复。2026 `listChanged` 订阅由新建的 client 重新打开。
+- 重连使用全新的 SDK client / transport；成功后重新执行协商和 `tools/list`，整组替换该 server 的 DSH tools（新工具出现、旧工具消失都会反映），`/mcp-connector status` 的工具数也刷新。resource provider 保持同一个注册对象，内部改用新连接；`/mcp-connector prompt` 每次调用实时读取新连接，因此 resources / prompts 状态也随之恢复。2026 `listChanged` 订阅由新建的 client 重新打开。
 - **进行中的 task 不会因断线失败或取消**：task 跟随循环识别连接级错误后进入重连等待（期间暂停该调用的 `toolCallTimeoutMs` 计时），成功后对同一个 taskId 继续 `tasks/get`；legacy task 则继续 `tasks/result`。2026 的 taskIds `subscriptions/listen` 在重连后会尽量重新打开；通知仍只是唤醒信号，轮询照常兜底。
 - taskId 已持久化但未终结的 task 在每次重连成功后都会再次 resume；已在进行中的同 taskId follower 不会重复启动。重启恢复与断线恢复使用同一套 task 记录和去重逻辑。
-- 重连成功后 task 的最终结果仍由原工具调用返回（如果原调用还在等待）；进程重启后的最终结果仍可用 `/mcp-tasks` 查看。
+- 重连成功后 task 的最终结果仍由原工具调用返回（如果原调用还在等待）；进程重启后的最终结果仍可用 `/mcp-connector tasks` 查看。
 
 ## 凭据热更新与手动重连
 
 - 监听 `credentials/reference-updated`：命中某个 server 配置里 `${credential:...}` 引用的凭据时，立即重建该 server 的连接（清掉退避计时器、重置尝试预算，重新解析模板），无需重载插件。
 - 监听 `credentials/record-updated`：OAuth grant 记录更新时，非连接态会立即重连；连接中时 token provider 会在每次请求读取最新 record，不会打断正在进行的调用。
-- `/mcp-reconnect <serverName>`：立即重试一次，并重置后续自动退避预算，适用于初次失败、已耗尽 `maxAttempts`、或想手动刷新连接的情况。它只走被动授权：复用 access token，过期时用 refresh token 刷新，**不会打开浏览器**。成功后会重新 `tools/list` 并替换工具注册；如果 refresh token 被授权服务器拒绝，会清掉失效 grant 并显示 `authorizing`，此时再用 `/mcp-auth`。`/mcp-auth` 则始终是显式重新授权流程，即使当前 grant 仍有效也会清掉并打开浏览器。
+- `/mcp-connector reconnect <serverName>`：立即重试一次，并重置后续自动退避预算，适用于初次失败、已耗尽 `maxAttempts`、或想手动刷新连接的情况。它只走被动授权：复用 access token，过期时用 refresh token 刷新，**不会打开浏览器**。成功后会重新 `tools/list` 并替换工具注册；如果 refresh token 被授权服务器拒绝，会清掉失效 grant 并显示 `authorizing`，此时再用 `/mcp-connector auth`。`/mcp-connector auth` 则始终是显式重新授权流程，即使当前 grant 仍有效也会清掉并打开浏览器。
 
 ## 凭据模板（v0.7 起）
 
@@ -117,19 +117,19 @@ servers:
           authorizationTimeoutMs: 600000
 ```
 
-实现使用官方 SDK 2.6 的 MCP OAuth 流程：Protected Resource / Authorization Server metadata discovery、动态客户端注册（没有 `clientId` 时）、Authorization Code + PKCE、token exchange。客户端 metadata 使用 `client_name: DeepSeek Harness`，并采用与内置客户端相同的 `/mcp/oauth/callback/<64位hex>` 回调路径形状，以匹配 authx 等部署的 DCR 信任类白名单。回调由 DSH 的 `webServer` 提供，每个 server 使用 `/mcp/oauth/callback/<64位sha256>`（与内置 MCP 客户端相同的 DCR 信任回调形状；在 DSH 中挂到 `webserver/request` 预路由事件上，避免跨站重定向被普通路由的 source check 拒绝；只接受本实例生成的随机 `state`，一次性使用并校验 `iss`）。启动和自动重连是 passive 的：只复用 access token 或 refresh token，不会自动打开浏览器。如果已有凭据无法刷新，该 server 进入 `authorizing` 并提示运行 `/mcp-auth <serverName>`；执行该命令后才打开默认浏览器，`/mcp-status` 同时显示 `authorizing — open <url>`。回调端口在 DSH 重启后会变化，但 token/refresh token 不绑定这个临时端口，不会因此触发重新登录。`authorizationTimeoutMs` 覆盖浏览器回调与 token exchange，超时后显示 `failed: ... OAuth authorization timed out`。
+实现使用官方 SDK 2.6 的 MCP OAuth 流程：Protected Resource / Authorization Server metadata discovery、动态客户端注册（没有 `clientId` 时）、Authorization Code + PKCE、token exchange。客户端 metadata 使用 `client_name: DeepSeek Harness`，并采用与内置客户端相同的 `/mcp/oauth/callback/<64位hex>` 回调路径形状，以匹配 authx 等部署的 DCR 信任类白名单。回调由 DSH 的 `webServer` 提供，每个 server 使用 `/mcp/oauth/callback/<64位sha256>`（与内置 MCP 客户端相同的 DCR 信任回调形状；在 DSH 中挂到 `webserver/request` 预路由事件上，避免跨站重定向被普通路由的 source check 拒绝；只接受本实例生成的随机 `state`，一次性使用并校验 `iss`）。启动和自动重连是 passive 的：只复用 access token 或 refresh token，不会自动打开浏览器。如果已有凭据无法刷新，该 server 进入 `authorizing` 并提示运行 `/mcp-connector auth <serverName>`；执行该命令后才打开默认浏览器，`/mcp-connector status` 同时显示 `authorizing — open <url>`。回调端口在 DSH 重启后会变化，但 token/refresh token 不绑定这个临时端口，不会因此触发重新登录。`authorizationTimeoutMs` 覆盖浏览器回调与 token exchange，超时后显示 `failed: ... OAuth authorization timed out`。
 
-token、refresh token、expiresAt、动态注册的客户端信息与 discovery state 存在 `ctx.credentials` 的 record 中（key 为 `insky2005-dsh-mcp-client/oauth-<hash>`，hash 来自 serverName + 配置 URL，不含 secret）；不会写到配置或状态文本。连接被 401 拒绝但仍在有效期时，通过 refresh token 刷新后重试一次；`expiresAt` 已过时在下一次请求前主动刷新。refresh 失败会清掉不可用 token；下一次连接进入 `authorizing`，由 `/mcp-auth` 显式重新授权，不会自动弹浏览器。OAuth 的 bearer token 也复用于自动重连。`oauth` 不能与静态 `Authorization` header 同时配置；需要 `ctx.credentials` 和 DSH `webServer`，缺少时该 server 显示清晰的 `failed` 状态，不影响其他 server。 启动时如果这两个可选服务尚未挂载，插件会通过 Cordis 可选注入等待，服务就绪后再继续初始化，不会在启动顺序竞争时永久停在 `failed`。
+token、refresh token、expiresAt、动态注册的客户端信息与 discovery state 存在 `ctx.credentials` 的 record 中（key 为 `insky2005-dsh-mcp-client/oauth-<hash>`，hash 来自 serverName + 配置 URL，不含 secret）；不会写到配置或状态文本。连接被 401 拒绝但仍在有效期时，通过 refresh token 刷新后重试一次；`expiresAt` 已过时在下一次请求前主动刷新。refresh 失败会清掉不可用 token；下一次连接进入 `authorizing`，由 `/mcp-connector auth` 显式重新授权，不会自动弹浏览器。OAuth 的 bearer token 也复用于自动重连。`oauth` 不能与静态 `Authorization` header 同时配置；需要 `ctx.credentials` 和 DSH `webServer`，缺少时该 server 显示清晰的 `failed` 状态，不影响其他 server。 启动时如果这两个可选服务尚未挂载，插件会通过 Cordis 可选注入等待，服务就绪后再继续初始化，不会在启动顺序竞争时永久停在 `failed`。
 
-### `/mcp-auth`
+### `/mcp-connector auth`
 
 手动强制开始一次全新的 streamable-http OAuth 授权：
 
 ```text
-/mcp-auth authx-mcp
+/mcp-connector auth authx-mcp
 ```
 
-即使当前 grant 仍然有效，这条命令也会清掉旧 token 并重新走授权流程，用于重新授权或切换账号；如果授权服务已有 SSO session，浏览器可能不需要再次输入密码。启动或自动重连本身不会打开浏览器；只有已经保存的 access token / refresh token 无法使用时，status 才显示 `authorizing` 提示。执行该命令后会打开授权 URL 并等待 DSH WebServer 回调，完成后自动重连并注册工具；可反复查看 `/mcp-status` 确认进度。超时会回到 `failed`，可以再次执行 `/mcp-auth`。
+即使当前 grant 仍然有效，这条命令也会清掉旧 token 并重新走授权流程，用于重新授权或切换账号；如果授权服务已有 SSO session，浏览器可能不需要再次输入密码。启动或自动重连本身不会打开浏览器；只有已经保存的 access token / refresh token 无法使用时，status 才显示 `authorizing` 提示。执行该命令后会打开授权 URL 并等待 DSH WebServer 回调，完成后自动重连并注册工具；可反复查看 `/mcp-connector status` 确认进度。超时会回到 `failed`，可以再次执行 `/mcp-connector auth`。
 
 ## 工具命名
 
@@ -164,26 +164,26 @@ profile 里挂载了 DSH 的 `mcp-resources` 服务时，它会提供三个共�
 - 服务器没有声明 `resources` capability 时，两个 list 请求返回空列表，`read_mcp_resource` 会返回可读错误。
 - 读到的 resource 文本会进入模型上下文；它和工具结果一样都是服务器提供的不可信内容。二进制 `blob` 保留在 JSON canonical 结果里，DSH 渲染为长度描述，不会投影成原生图片/音频。
 - v0.5 会订阅 `resources/list_changed`（server 声明 capability 时）；DSH 的 resource provider 每次 list/read 都直接向 server 请求，所以无需重建 provider，下一次 list 会看到新列表。不支持按 URI 的 `resources/subscribe` / `notifications/resources/updated`。
-- profile 没有挂载 `mcpResources` 服务时，插件仍然提供 tools 和 `/mcp-status`，只是不注册 resource provider。
+- profile 没有挂载 `mcpResources` 服务时，插件仍然提供 tools 和 `/mcp-connector status`，只是不注册 resource provider。
 
 ## Prompts
 
 MCP prompt 是**用户触发**的对话模板，不注册成模型工具，也不会自动进入上下文。使用 slash command 手动加载：
 
 ```text
-/mcp-prompt <server> <prompt> [JSON arguments]
+/mcp-connector prompt <server> <prompt> [JSON arguments]
 ```
 
 例如：
 
 ```text
-/mcp-prompt demo greeting {"name":"Ada"}
+/mcp-connector prompt demo greeting {"name":"Ada"}
 ```
 
 只写 server 可以列出它提供的 prompts：
 
 ```text
-/mcp-prompt demo
+/mcp-connector prompt demo
 ```
 
 处理流程：
@@ -199,7 +199,7 @@ MCP prompt 是**用户触发**的对话模板，不注册成模型工具，也�
 - 服务器没有声明 `prompts` capability 时：列出 prompts 返回空列表，加载 prompt 返回可读错误。
 - 非文本 prompt 内容：`image`/`audio` 只显示可读占位符（不附带原始 base64），`resource_link` 和嵌入文本 resource 会转成可读文本，嵌入的二进制 resource 只显示长度。
 - prompt 内容是不可信的服务器提供文本；通过普通用户消息进入模型上下文，不是 system 指令。
-- v0.5 会订阅 `prompts/list_changed`；`/mcp-prompt` 每次执行都重新 list，没有本地缓存需要更新。
+- v0.5 会订阅 `prompts/list_changed`；`/mcp-connector prompt` 每次执行都重新 list，没有本地缓存需要更新。
 
 ## Elicitation（v0.4）
 
@@ -327,8 +327,8 @@ server.registerTool('elicit_url', { description: 'Request a URL elicitation' }, 
 
 实际处理：
 
-- **tools/list_changed**：用最新的 `tools/list` 重新构建全部 DSH tool definitions，再同步**整组替换** `ctx.tools` 中这台 server 的注册——旧工具注销、新工具注册，`/mcp-status` 的工具数也同步更新。新列表构建失败不会留下半套工具；注册失败会尝试恢复旧集合，并记录 warning。
-- **prompts/list_changed / resources/list_changed**：不需要重建本地对象。`/mcp-prompt` 和 DSH resource provider 每次调用都实时 list，收到的变更会在下一次调用时体现。
+- **tools/list_changed**：用最新的 `tools/list` 重新构建全部 DSH tool definitions，再同步**整组替换** `ctx.tools` 中这台 server 的注册——旧工具注销、新工具注册，`/mcp-connector status` 的工具数也同步更新。新列表构建失败不会留下半套工具；注册失败会尝试恢复旧集合，并记录 warning。
+- **prompts/list_changed / resources/list_changed**：不需要重建本地对象。`/mcp-connector prompt` 和 DSH resource provider 每次调用都实时 list，收到的变更会在下一次调用时体现。
 - 仅支持 list-changed 订阅；按 URI 的 `resources/subscribe` / `notifications/resources/updated` 不支持。
 - v0.7 起连接断开由自动重连处理：新的 client generation 会重新打开 `listChanged` 订阅；taskIds 订阅则由 task follower 在重连后重开。`maxAttempts` 耗尽进入 `failed` 后不再重试。
 
@@ -344,7 +344,7 @@ server.registerTool('elicit_url', { description: 'Request a URL elicitation' }, 
 - `status: input_required` 时，把 `inputRequests` 交给同一个 `ctx.userQuestions` 流程（目前支持的 input 方法为 `elicitation/create`），再用 `tasks/update` 提交 `inputResponses`；已回答的 input key 会持久化，重启恢复后仍去重。
 - 调用方取消、`toolCallTimeoutMs` 到期，或无法回答 input 时，best-effort 发送 `tasks/cancel`，原工具调用失败。
 - 整个等待仍受 `toolCallTimeoutMs` 约束（断线重连等待期间暂停计时）；长任务请把这台 server 的超时调大。
-- **taskId 持久化**：创建 task 时立即把 `(serverName, taskId, era, label, status)` 写入 DSH `storageDomain` 的 `dsh_mcp_client_tasks` / `tasks` 表；轮询到新状态会更新记录，completed 的最终 `CallToolResult` 也保留在记录里。重启后、以及自动重连成功后，server 都会自动恢复未终结 task 的轮询；同一进程里仍在跟随的 task 会被去重。旧 tool call 不会复活，恢复结果用 `/mcp-tasks [taskId 或 serverName 片段]` 查看；未配置 `storageDomain` 时退化为仅内存。
+- **taskId 持久化**：创建 task 时立即把 `(serverName, taskId, era, label, status)` 写入 DSH `storageDomain` 的 `dsh_mcp_client_tasks` / `tasks` 表；轮询到新状态会更新记录，completed 的最终 `CallToolResult` 也保留在记录里。重启后、以及自动重连成功后，server 都会自动恢复未终结 task 的轮询；同一进程里仍在跟随的 task 会被去重。旧 tool call 不会复活，恢复结果用 `/mcp-connector tasks [taskId 或 serverName 片段]` 查看；未配置 `storageDomain` 时退化为仅内存。
 - **通知**：2026 连接在拿到 taskId 后发送 `subscriptions/listen`（filter 为 `taskIds: [taskId]`）并接 `notifications/tasks`；2025 legacy 也接可选的 `notifications/tasks/status`。通知只当作唤醒信号，随后仍用 `tasks/get` 校验快照并继续轮询 fallback；订阅失败或 server 不发通知不影响任务。
 - v0.6 **不把 MCP task 映射为 DSH job**（`ctx.jobs`）；决策和取舍见 [ADR 0001](adr/0001-tasks-extension.md)。
 
@@ -355,13 +355,13 @@ server.registerTool('elicit_url', { description: 'Request a URL elicitation' }, 
 - server 返回 `CreateTaskResult`（`{ task: { taskId, status, ttl, pollInterval, ... } }`）后，按 `pollInterval` 用 `tasks/get` 轮询。
 - 见到 `input_required` 时调用 `tasks/result`；server 在此期间发来的普通 `elicitation/create` 请求（`_meta` 带 `io.modelcontextprotocol/related-task`）沿用同一个 `ctx.userQuestions` 流程；响应会回带同一个 related-task metadata。`tasks/result` 最终返回原始请求的 `CallToolResult`。
 - caller 取消或 `toolCallTimeoutMs` 到期时 best-effort 发送 `tasks/cancel`。
-- 2025 `tasks/list` 已实现（cursor 分页，上限 64 页）；用 `/mcp-task-list [serverName 片段]` 查询声明了 `tasks.list` 的 legacy server。
+- 2025 `tasks/list` 已实现（cursor 分页，上限 64 页）；用 `/mcp-connector task-list [serverName 片段]` 查询声明了 `tasks.list` 的 legacy server。
 - SDK 2.6 对 legacy Tasks 只有 wire types、没有 runtime，因此这条路径由 `legacy-tasks.ts` 的 zod schema 和自定义 `request(request, schema)` 适配。
 - 测试使用 `test/legacy-task-server.ts`（低层 stdio `Server`，支持 `legacy_task_echo` 的 required task 流程，以及 `legacy_task_input` 经 `tasks/result` 触发的 elicitation）。
 
 假 server 的 `tasks` 模式提供 `task_echo` / `task_input` / `task_fail` / `task_slow` 工具，可用于手动验证 2026 的完成、`input_required`、失败与取消。当前 desktop profile 的 `demo2026` 已同时启用 `list-changed` 和 `tasks`。2025 legacy 的 fake server 是 `test/legacy-task-server.ts`，用 `node test/legacy-task-server.ts` 的 stdio server 可验证 legacy 路径；当前 desktop profile 的 `demo2025tasks` 已配置它，可直接调用 `mcp__demo2025tasks__legacy_task_echo` / `mcp__demo2025tasks__legacy_task_input`。
 
-## `/mcp-tasks`
+## `/mcp-connector tasks`
 
 查看持久化的 MCP task 记录（不需要进入模型上下文）：
 
@@ -372,7 +372,7 @@ demo 1a2b... [working] task_slow (2026-12-23T...Z)
 
 可带 `rawInput` 作为 taskId 或 serverName 的片段过滤。重启恢复后的最终结果也在这里。
 
-## `/mcp-task-list`
+## `/mcp-connector task-list`
 
 查询支持 2025-11-25 `tasks/list` 的 legacy 连接：
 
@@ -393,7 +393,7 @@ demo: 2 tasks
 - 如果 `mcpResources.register()` 因同名 resource provider 失败，同样会回滚这台 server 的 tools，并显示资源注册冲突。
 - profile 里没有内置 manager 时自动跳过 manager 冲突检查。
 
-## `/mcp-status`
+## `/mcp-connector status`
 
 读取内存中的连接状态，不进入模型上下文，也不持久化：
 
@@ -404,12 +404,12 @@ secure: authorizing — open https://auth.example.test/authorize?...
 authx-mcp: conflict — serverName "authx-mcp" 已被内置 MCP manager 使用。...
 ```
 
-状态包括 `connecting`、`connected`（工具数）、`reconnecting`（attempt/maxAttempts、下一次重试时间、最近错误）、`authorizing`（OAuth 授权 URL，可选）、`failed`（可读原因）以及 `conflict`（冲突提示）。无 URL 的 `authorizing` 表示需要运行 `/mcp-auth <serverName>` 开始授权；出现 URL 表示浏览器授权流程已启动，URL 可用于手动继续。
+状态包括 `connecting`、`connected`（工具数）、`reconnecting`（attempt/maxAttempts、下一次重试时间、最近错误）、`authorizing`（OAuth 授权 URL，可选）、`failed`（可读原因）以及 `conflict`（冲突提示）。无 URL 的 `authorizing` 表示需要运行 `/mcp-connector auth <serverName>` 开始授权；出现 URL 表示浏览器授权流程已启动，URL 可用于手动继续。
 
 ## 生命周期与错误处理
 
-- 工具、`/mcp-status`、`/mcp-prompt` 和 resource provider 的 disposer 都由 `ctx.effect` 管理；插件卸载/重载时先注销 resource provider、工具与命令，再 `client.close()`，stdio 子进程随 transport 关闭。
-- 某一台 server 连接失败不会让整个插件失败，也不会影响其他 server；失败原因进入 `/mcp-status`。初次连接失败与已建立连接断开走同一套有界退避，连接对象和资源/命令注册保留，恢复后补注册工具；凭据引用更新也可立即触发重连。
+- 工具、`/mcp-connector status`、`/mcp-connector prompt` 和 resource provider 的 disposer 都由 `ctx.effect` 管理；插件卸载/重载时先注销 resource provider、工具与命令，再 `client.close()`，stdio 子进程随 transport 关闭。
+- 某一台 server 连接失败不会让整个插件失败，也不会影响其他 server；失败原因进入 `/mcp-connector status`。初次连接失败与已建立连接断开走同一套有界退避，连接对象和资源/命令注册保留，恢复后补注册工具；凭据引用更新也可立即触发重连。
 - 每次工具调用、resource 请求或 prompt 请求都用插件自己的可暂停计时器实现 `toolCallTimeoutMs`；取消信号始终合并进 SDK 请求。等待用户回答 elicitation 时暂停这个计时器，改用 `userQuestions` 的动态等待预算，回答后恢复剩余时间。超时和取消都会稳定地 reject，错误里带有 server 名和请求对象名。
 - 客户端握手显式使用 `versionNegotiation: { mode: 'auto' }`，同时支持 `2026-07-28` 和 `2025-11-25` 协议。v0.4 在 `userQuestions` 服务存在时声明 `elicitation: { form: {}, url: {} }`；否则 capabilities 仍是 `{}`。
 
@@ -426,6 +426,6 @@ npm test           # vitest，含 stdio 和 streamable-http 假服务器
 npm pack --dry-run
 ```
 
-源码在 `src/`：`index.ts`（插件入口）、`config.ts`（配置 schema）、`connection.ts`（官方 SDK 连接、重连 supervisor 与 tool/resource/prompt/elicitation 请求）、`templates.ts`（凭据模板解析/脱敏）、`oauth.ts`（OAuth callback 路由、凭据记录、刷新与授权流程）、`naming.ts`（公开工具名）、`tools.ts`（tools 桥接与事务性注册）、`prompts.ts`（`/mcp-prompt` 与 prompt 渲染）、`elicitation.ts`（elicitation schema → userQuestions 映射）、`status.ts`（`/mcp-status`）、`url-open.ts`（host 默认浏览器打开）、`url-consent.ts`（一次性 URL consent 路由）。测试使用官方 SDK 写的假 MCP server（`test/fake-server.ts`）：`modern` 只接受 2026 协议，`legacy` 走旧协议；它同时提供 text、blob、template、会失败的 resource，text、多角色、非文本内容的 prompts，以及 form / URL elicitation 与 MRTR 工具；HTTP 由 `createMcpHandler` / `legacyStatelessFallback` 提供。`test/oauth-server.ts` 是测试用的 OAuth authorization server + 受保护 MCP 代理；`test/legacy-task-server.ts` 提供 legacy Tasks 流程。
+源码在 `src/`：`index.ts`（插件入口）、`config.ts`（配置 schema）、`connection.ts`（官方 SDK 连接、重连 supervisor 与 tool/resource/prompt/elicitation 请求）、`templates.ts`（凭据模板解析/脱敏）、`oauth.ts`（OAuth callback 路由、凭据记录、刷新与授权流程）、`naming.ts`（公开工具名）、`tools.ts`（tools 桥接与事务性注册）、`prompts.ts`（`/mcp-connector prompt` 与 prompt 渲染）、`elicitation.ts`（elicitation schema → userQuestions 映射）、`status.ts`（`/mcp-connector status`）、`url-open.ts`（host 默认浏览器打开）、`url-consent.ts`（一次性 URL consent 路由）。测试使用官方 SDK 写的假 MCP server（`test/fake-server.ts`）：`modern` 只接受 2026 协议，`legacy` 走旧协议；它同时提供 text、blob、template、会失败的 resource，text、多角色、非文本内容的 prompts，以及 form / URL elicitation 与 MRTR 工具；HTTP 由 `createMcpHandler` / `legacyStatelessFallback` 提供。`test/oauth-server.ts` 是测试用的 OAuth authorization server + 受保护 MCP 代理；`test/legacy-task-server.ts` 提供 legacy Tasks 流程。
 
 发布前先完成本地目录和 tarball 验证。`npm pack --dry-run` 应包含 `lib/`、`cordis.patch.yml`、`locale/*.json`、`icon.svg`、`README.md` 和 `CHANGELOG.md`。发布命令为 `npm publish --access public`；v0.8.0 尚未自动发布。

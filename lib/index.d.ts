@@ -3,7 +3,7 @@
  *
  * One plugin instance reads `config.servers` and owns one official MCP SDK
  * connection per entry. It registers every discovered server tool on
- * `ctx.tools` under `mcp__<serverName>__<rawName>`, exposes `/mcp-status`,
+ * `ctx.tools` under `mcp__<serverName>__<rawName>`, exposes `/mcp-connector status`,
  * and tears all of it down through Cordis effects.
  *
  * The bundle covers tools, resources, prompts, form/URL elicitation, list

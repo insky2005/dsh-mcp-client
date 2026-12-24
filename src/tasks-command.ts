@@ -1,5 +1,5 @@
 /**
- * `/mcp-tasks`: list the durable client-side MCP task records and show the
+ * `/mcp-connector tasks`: list the durable client-side MCP task records and show the
  * result of tasks that completed while no original tool call was waiting
  * (most importantly, after a DSH restart).
  */
@@ -56,7 +56,7 @@ export function renderTasks(records: readonly TaskRecord[], filter: string): str
 
 export function createTasksCommand(getRecords: () => readonly TaskRecord[]): CommandDefinition {
   return {
-    name: 'mcp-tasks',
+    name: 'tasks',
     description: 'Show persisted MCP task IDs, their statuses, and recovered results.',
     handler: invocation => ({
       kind: 'success',
@@ -66,13 +66,13 @@ export function createTasksCommand(getRecords: () => readonly TaskRecord[]): Com
 }
 
 
-/** `/mcp-task-list`: query 2025-11-25 `tasks/list` on legacy servers that declare it. */
+/** `/mcp-connector task-list`: query 2025-11-25 `tasks/list` on legacy servers that declare it. */
 export function createTaskListCommand(options: {
   serverNames: readonly string[]
   list: (serverName: string, signal: AbortSignal) => Promise<LegacyTask[] | undefined>
 }): CommandDefinition {
   return {
-    name: 'mcp-task-list',
+    name: 'task-list',
     description: 'Query servers supporting 2025-11-25 tasks/list and show their task IDs.',
     handler: async (invocation) => {
       const filter = invocation.rawInput.trim()

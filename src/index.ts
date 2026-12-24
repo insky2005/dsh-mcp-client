@@ -3,7 +3,7 @@
  *
  * One plugin instance reads `config.servers` and owns one official MCP SDK
  * connection per entry. It registers every discovered server tool on
- * `ctx.tools` under `mcp__<serverName>__<rawName>`, exposes `/mcp-status`,
+ * `ctx.tools` under `mcp__<serverName>__<rawName>`, exposes `/mcp-connector status`,
  * and tears all of it down through Cordis effects.
  *
  * The bundle covers tools, resources, prompts, form/URL elicitation, list
@@ -34,6 +34,7 @@ import { buildToolDefinitions, registerToolDefinitions } from './tools.js'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { credentialRefsIn, templatedFields, type CredentialResolver } from './templates.js'
 import { McpOAuth, OAuthCallbackBroker, type OAuthCredentialStore } from './oauth.js'
+import { createConnectorCommand, type ConnectorSubcommand } from './connector-command.js'
 
 export { Config }
 export { publicToolName } from './naming.js'
@@ -117,7 +118,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
 
 /**
  * Connect every configured server, register its tools, and expose
- * `/mcp-status`. One server's failure or conflict is recorded in its
+ * `/mcp-connector status`. One server's failure or conflict is recorded in its
  * status only; it never rejects activation or affects the other servers.
  */
 async function applyConfigured(ctx: Context, config: Config): Promise<void> {
@@ -165,68 +166,103 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
     cleanups.push(() => store.close())
   }
 
-  // Available even while servers are still connecting or when none is configured.
-  cleanups.push(ctx.commands.register(createStatusCommand(statusEntries)))
-  cleanups.push(ctx.commands.register({
-    name: 'mcp-auth',
-    description: 'Force a fresh OAuth authorization for a configured streamable-http MCP server.',
-    input: { hint: '<serverName>' },
-    handler: async (invocation) => {
-      const serverName = invocation.rawInput.trim()
-      if (serverName === '') return { kind: 'error', text: 'Usage: /mcp-auth <serverName>' }
-      const connection = records.get(serverName)?.connection
-      if (connection === undefined) {
-        return { kind: 'error', text: `MCP server ${JSON.stringify(serverName)} is not configured or has no live connection.` }
-      }
-      try {
-        const outcome = await connection.authorize()
-        return {
-          kind: 'success',
-          text: outcome === 'pending'
-            ? `OAuth authorization started for ${serverName}. Complete it in the browser; /mcp-status shows progress.`
-            : `OAuth authorization for ${serverName} is complete.`,
-        }
-      } catch (error) {
-        return { kind: 'error', text: describeError(error) }
-      }
-    },
-  }))
-
-  cleanups.push(ctx.commands.register({
-    name: 'mcp-reconnect',
-    description: 'Reconnect a configured MCP server immediately (passive; does not start browser authorization).',
-    input: { hint: '<serverName>' },
-    handler: async (invocation) => {
-      const serverName = invocation.rawInput.trim()
-      if (serverName === '') return { kind: 'error', text: 'Usage: /mcp-reconnect <serverName>' }
-      const connection = records.get(serverName)?.connection
-      if (connection === undefined) {
-        return { kind: 'error', text: `MCP server ${JSON.stringify(serverName)} is not configured or has no live connection.` }
-      }
-      try {
-        await connection.reconnectNow()
-        return {
-          kind: 'success',
-          text: `Reconnect attempt finished.\n${renderStatuses([{ name: serverName, status: connection.status }])}`,
-        }
-      } catch (error) {
-        return { kind: 'error', text: describeError(error) }
-      }
-    },
-  }))
-  cleanups.push(ctx.commands.register(createPromptCommand({
+  // All human commands share one `/mcp-connector` entry so the palette stays
+  // compact. Subcommands delegate to the existing status/prompt/task/OAuth
+  // handlers; the old `/mcp-*` command names are intentionally not registered.
+  const statusCommand = createStatusCommand(statusEntries)
+  const promptCommand = createPromptCommand({
     serverNames,
     getConnection: serverName => records.get(serverName)?.connection,
-  })))
-  cleanups.push(ctx.commands.register(createTasksCommand(() => taskStore?.list() ?? [])))
-  cleanups.push(ctx.commands.register(createTaskListCommand({
+  })
+  const tasksCommand = createTasksCommand(() => taskStore?.list() ?? [])
+  const taskListCommand = createTaskListCommand({
     serverNames,
     list: async (serverName, signal) => {
       const connection = records.get(serverName)?.connection
       if (connection === undefined) throw new Error(`server ${JSON.stringify(serverName)} is not connected`)
       return await connection.listLegacyTasks(signal)
     },
-  })))
+  })
+
+  const subcommands: ConnectorSubcommand[] = [
+    {
+      name: 'status',
+      usage: 'status [serverName]',
+      description: 'Show configured MCP servers, connection status, and tool counts.',
+      handler: (invocation, args) => {
+        const filter = args.trim()
+        if (filter === '') return statusCommand.handler(invocation)
+        const filtered = statusEntries().filter(entry => entry.name.includes(filter))
+        if (filtered.length === 0) return { kind: 'success', text: `No MCP servers matching ${JSON.stringify(filter)}.` }
+        return { kind: 'success', text: renderStatuses(filtered) }
+      },
+    },
+    {
+      name: 'prompt',
+      usage: 'prompt <server> [prompt] [JSON arguments]',
+      description: promptCommand.description,
+      handler: (invocation, args) => promptCommand.handler({ ...invocation, rawInput: args }),
+    },
+    {
+      name: 'auth',
+      usage: 'auth <serverName>',
+      description: 'Force a fresh OAuth authorization for a configured streamable-http MCP server.',
+      handler: async (_invocation, args) => {
+        const serverName = args.trim()
+        if (serverName === '') return { kind: 'error', text: 'Usage: /mcp-connector auth <serverName>' }
+        const connection = records.get(serverName)?.connection
+        if (connection === undefined) {
+          return { kind: 'error', text: `MCP server ${JSON.stringify(serverName)} is not configured or has no live connection.` }
+        }
+        try {
+          const outcome = await connection.authorize()
+          return {
+            kind: 'success',
+            text: outcome === 'pending'
+              ? `OAuth authorization started for ${serverName}. Complete it in the browser; /mcp-connector status shows progress.`
+              : `OAuth authorization for ${serverName} is complete.`,
+          }
+        } catch (error) {
+          return { kind: 'error', text: describeError(error) }
+        }
+      },
+    },
+    {
+      name: 'reconnect',
+      usage: 'reconnect <serverName>',
+      description: 'Reconnect a configured MCP server immediately (passive; does not start browser authorization).',
+      handler: async (_invocation, args) => {
+        const serverName = args.trim()
+        if (serverName === '') return { kind: 'error', text: 'Usage: /mcp-connector reconnect <serverName>' }
+        const connection = records.get(serverName)?.connection
+        if (connection === undefined) {
+          return { kind: 'error', text: `MCP server ${JSON.stringify(serverName)} is not configured or has no live connection.` }
+        }
+        try {
+          await connection.reconnectNow()
+          return {
+            kind: 'success',
+            text: `Reconnect attempt finished.\n${renderStatuses([{ name: serverName, status: connection.status }])}`,
+          }
+        } catch (error) {
+          return { kind: 'error', text: describeError(error) }
+        }
+      },
+    },
+    {
+      name: 'tasks',
+      usage: 'tasks [taskId | serverName fragment]',
+      description: tasksCommand.description,
+      handler: (invocation, args) => tasksCommand.handler({ ...invocation, rawInput: args }),
+    },
+    {
+      name: 'task-list',
+      usage: 'task-list [serverName]',
+      description: taskListCommand.description,
+      handler: (invocation, args) => taskListCommand.handler({ ...invocation, rawInput: args }),
+    },
+  ]
+  cleanups.push(ctx.commands.register(createConnectorCommand(subcommands)))
 
   const credentials = ctx.get('credentials') as (CredentialResolver & OAuthCredentialStore) | undefined
   const builtInNames = readBuiltInServerNames(ctx)
@@ -427,7 +463,7 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
       cleanups.push(() => toolRegistration?.dispose())
 
       // Resources are optional: a profile without the shared mcp-resources
-      // service still gets tools and /mcp-status, just no resource provider.
+      // service still gets tools and /mcp-connector status, just no resource provider.
       const resourceRuntime = ctx.get('mcpResources') as
         | { register(server: string, provider: McpConnection['resources']): () => void }
         | undefined

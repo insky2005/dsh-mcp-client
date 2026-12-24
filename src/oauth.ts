@@ -233,7 +233,7 @@ export interface OAuthPendingResult {
 export type OAuthAcquireResult = OAuthTokenResult | OAuthPendingResult
 
 export interface OAuthCallbacks {
-  /** The browser should be opened at this URL and `/mcp-status` should show it. */
+  /** The browser should be opened at this URL and `/mcp-connector status` should show it. */
   onAuthorizationUrl(url: string): void
   /** The callback + token exchange completed and a fresh token is stored. */
   onAuthorized(): void
@@ -556,7 +556,7 @@ export class McpOAuth {
     }
 
     if (force) {
-      // `/mcp-auth` is an explicit request for a fresh grant. Ensure the SDK
+      // `/mcp-connector auth` is an explicit request for a fresh grant. Ensure the SDK
       // cannot satisfy auth() from an existing token and hand it to the
       // browser again (with consent where the authorization server requires).
       await this.clearTokens(serverUrl)

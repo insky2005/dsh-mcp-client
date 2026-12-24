@@ -4,7 +4,7 @@
 
 > 0.9.0 起，原 `/mcp-*` 命令统一为 `/mcp-connector <subcommand>`；历史版本中的旧命令名保留当时的记录。
 
-## 0.10.0 — 开发中
+## 0.10.0 — 2026-12-24
 
 ### 新增
 
@@ -24,6 +24,10 @@
 - 修复深色主题下 MCP Connector 配置页主按钮白底白字、不可读的问题：按钮改用 DSH 的 `button-primary-fill` / `button-primary-hover` 背景和 `label-primary-foreground` 文字 token，随主题自动反色。
 - 管理界面改用需登录的同源管理 API（`/dsh-mcp-client/admin/servers`）与 `configEditor.editRow` 读写 `config.servers`，避免 `configForms` 仅发布 volatile 字段时显示 `unavailable`；保存后沿 Loader 正常路径重载连接。
 - 管理 API 的 Origin 校验兼容 DSH Desktop：桌面版从 `dsh-app://app` 加载页面，转发给 Host 时已剥离 Origin；现在缺失 Origin（仍要求已登录的 Peer 并拒绝 `Sec-Fetch-Site: cross-site`）和 `dsh-app://app` 都视作同源，修复界面里 Authorize 返回 `Cross-origin requests are not allowed.` 的问题。
+
+### 变更
+
+- 客户端上报给 MCP 服务器的版本号更新为 `0.10.0`。
 
 ## 0.9.0 — 2026-12-24
 

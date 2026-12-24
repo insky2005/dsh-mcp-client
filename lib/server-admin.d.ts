@@ -42,6 +42,11 @@ export interface ServerAdminResourceList {
     /** MCP `resources/templates/list` entries: uriTemplate, name, optional title, description, mimeType. */
     resourceTemplates: readonly unknown[];
 }
+/** Prompt listing returned by the management page's on-demand listPrompts action. */
+export interface ServerAdminPromptList {
+    /** MCP `prompts/list` entries: name, optional title, description and argument declarations. */
+    prompts: readonly unknown[];
+}
 /** Minimal face of `ctx.get('configEditor')` needed here. */
 export interface ServerAdminConfigEditor {
     configuration(): readonly AdminConfigView[];
@@ -73,6 +78,8 @@ export interface ServerAdminOptions {
     clearOAuth(serverName: string): Promise<void>;
     /** List the resources and resource templates advertised by one live server. */
     listResources(serverName: string): Promise<ServerAdminResourceList>;
+    /** List the prompt templates advertised by one live server. */
+    listPrompts(serverName: string): Promise<ServerAdminPromptList>;
     /** Optional warning logger for failed writes. */
     onWarning?(message: string): void;
 }

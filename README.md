@@ -59,7 +59,7 @@ OAuth 的完整配置字段和行为见 [详细参考](docs/reference.md)。
 
 ## 可视化配置
 
-点侧边栏的 **MCP Connector** 可以直接打开管理页（与 **插件** 页里的 **MCP Connector** 配置页相同）：查看每个 server 的连接状态、展开查看 tools，执行重连、OAuth 授权或退出授权，并添加、编辑或删除 MCP servers；也可配置 stdio / Streamable HTTP、OAuth、超时和自动重连等选项。每个 server 有启用/停用开关，每个 tool 可单独启用/停用；tool 详情还能展开查看 input schema、调用超时和 task 支持信息，并可复制 tool 名。也可以查看 server 的 resources 和 resource templates 清单（URI、名称、描述、mimeType）。也可以导入或导出 JSON / YAML 配置。保存后插件会按新配置重新加载连接，状态页会自动刷新。
+点侧边栏的 **MCP Connector** 可以直接打开管理页（与 **插件** 页里的 **MCP Connector** 配置页相同）：查看每个 server 的连接状态、展开查看 tools，执行重连、OAuth 授权或退出授权，并添加、编辑或删除 MCP servers；也可配置 stdio / Streamable HTTP、OAuth、超时和自动重连等选项。每个 server 有启用/停用开关，每个 tool 可单独启用/停用；tool 详情还能展开查看 input schema、调用超时和 task 支持信息，并可复制 tool 名。也可以查看 server 的 resources 和 resource templates 清单（URI、名称、描述、mimeType），以及 prompts 模板的名称、描述和参数。也可以导入或导出 JSON / YAML 配置。保存后插件会按新配置重新加载连接，状态页会自动刷新。
 
 ## 配置导入 / 导出
 

@@ -58,7 +58,7 @@ function response(): MockResponse {
 
 function harness(
   initial: Record<string, unknown> = { old: { transport: 'stdio', command: 'node' } },
-  actionLog?: { reconnect: string[]; authorize: string[]; clearOAuth?: string[]; listResources?: string[] },
+  actionLog?: { reconnect: string[]; authorize: string[]; clearOAuth?: string[]; listResources?: string[]; listPrompts?: string[] },
 ) {
   let view: AdminConfigView = {
     entry: { options: { id: 'insky2005-dsh-mcp-client', name: '@insky2005/dsh-mcp-client', config: { servers: initial } } },
@@ -109,6 +109,10 @@ function harness(
         resources: [{ uri: 'note://welcome', name: 'welcome', description: 'A small note.' }],
         resourceTemplates: [{ uriTemplate: 'greet://{name}', name: 'greeting' }],
       }
+    },
+    listPrompts: async (serverName) => {
+      actionLog?.listPrompts?.push(serverName)
+      return { prompts: [{ name: 'greeting', description: 'Greet a person by name.', arguments: [{ name: 'name', required: true }] }] }
     },
   })
   if (registered === undefined) throw new Error('admin route was not registered')
@@ -329,7 +333,10 @@ describe('server-management admin API', () => {
   })
 
   it('runs reconnect, authorize and logout for configured servers only, with revision and duplicate checks', async () => {
-    const log = { reconnect: [] as string[], authorize: [] as string[], clearOAuth: [] as string[], listResources: [] as string[] }
+    const log = {
+      reconnect: [] as string[], authorize: [] as string[], clearOAuth: [] as string[],
+      listResources: [] as string[], listPrompts: [] as string[],
+    }
     const h = harness(undefined, log)
     try {
       const initial = await call(h.route, 'GET')
@@ -360,6 +367,16 @@ describe('server-management admin API', () => {
         resourceTemplates: [{ uriTemplate: 'greet://{name}', name: 'greeting' }],
       })
       expect(log.listResources).toEqual(['old'])
+
+      const prompts = await call(h.route, 'POST', { revision, action: 'listPrompts', serverName: 'old' }, adminHeaders())
+      expect(prompts.status()).toBe(200)
+      expect(prompts.json()).toMatchObject({
+        ok: true,
+        action: 'listPrompts',
+        serverName: 'old',
+        prompts: [{ name: 'greeting', description: 'Greet a person by name.', arguments: [{ name: 'name', required: true }] }],
+      })
+      expect(log.listPrompts).toEqual(['old'])
 
       const unknown = await call(h.route, 'POST', { revision, action: 'reconnect', serverName: 'missing' }, adminHeaders())
       expect(unknown.status()).toBe(404)
@@ -402,6 +419,7 @@ describe('server-management admin API', () => {
       authorize: async () => { throw new Error('OAuth is not configured for this server.') },
       clearOAuth: async () => { throw new Error('OAuth is not configured for this server.') },
       listResources: async () => ({ resources: [], resourceTemplates: [] }),
+      listPrompts: async () => ({ prompts: [] }),
     })
     try {
       const initial = await call(registered!, 'GET')
@@ -422,12 +440,15 @@ describe('server-management admin API', () => {
   })
 
   it('rejects reconnect, authorize and logout actions while a server is disabled', async () => {
-    const log = { reconnect: [] as string[], authorize: [] as string[], clearOAuth: [] as string[], listResources: [] as string[] }
+    const log = {
+      reconnect: [] as string[], authorize: [] as string[], clearOAuth: [] as string[],
+      listResources: [] as string[], listPrompts: [] as string[],
+    }
     const h = harness({ old: { transport: 'stdio', command: 'node', enabled: false } }, log)
     try {
       const initial = await call(h.route, 'GET')
       const revision = (initial.json() as { revision: string }).revision
-      for (const action of ['reconnect', 'authorize', 'logout', 'listResources'] as const) {
+      for (const action of ['reconnect', 'authorize', 'logout', 'listResources', 'listPrompts'] as const) {
         const response = await call(h.route, 'POST', { revision, action, serverName: 'old' }, adminHeaders())
         expect(response.status()).toBe(400)
         expect((response.json() as { error: string }).error).toContain('disabled')
@@ -436,6 +457,7 @@ describe('server-management admin API', () => {
       expect(log.authorize).toEqual([])
       expect(log.clearOAuth).toEqual([])
       expect(log.listResources).toEqual([])
+      expect(log.listPrompts).toEqual([])
       expect(h.edits).toHaveLength(0)
     } finally {
       h.dispose()

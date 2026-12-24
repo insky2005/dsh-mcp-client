@@ -82,6 +82,7 @@
 - 显示每个 server 的实时连接状态（disabled / connecting / connected / reconnecting / authorizing / failed / conflict）、工具数、下一次重试时间和错误，并定时刷新
 - 展开“查看 tools”，查看该 server 的公开 tool 名（`mcp__<server>__<tool>`），并可单独启用/停用每个 tool；展开 tool 详情查看 input schema、调用超时和 task 支持，也可复制 tool 名
 - 展开“查看 resources”，按需列出该 server 的 resources 和 resource templates（URI / uriTemplate、名称、描述、mimeType）；这是只读清单，不读取 resource 内容
+- 展开“查看 prompts”，按需列出该 server 的 prompts 模板（name、title、description 及 arguments），加载仍通过 `/mcp-connector prompt <server> <prompt> [JSON]`
 - 用每个 server 卡片的启用/停用开关暂停或恢复连接（写入 `config.servers.<name>.enabled`），无需删除配置
 - 对 server 执行“重连”（被动重连，语义同 `/mcp-connector reconnect`）和 OAuth 服务器的“授权”（显式授权，语义同 `/mcp-connector auth`）；授权等待期间显示“打开授权页”链接；OAuth server 的“退出授权”按钮经确认后清除已保存的 OAuth 凭据并回到 `authorizing`
 
@@ -243,6 +244,8 @@ profile 里挂载了 DSH 的 `mcp-resources` 服务时，它会提供三个共�
 ## Prompts
 
 MCP prompt 是**用户触发**的对话模板，不注册成模型工具，也不会自动进入上下文。使用 slash command 手动加载：
+
+管理页每张 server 卡片也提供“查看 prompts”：按需发送 `POST { revision, action: "listPrompts", serverName }`，通过当前连接的 `prompts/list` 返回 `prompts` 清单并显示 `name`、`title`、`description` 与 `arguments`（参数名、是否 required、说明）；可刷新、空清单和错误可见。它只显示清单，不会加载 prompt，加载仍用下面的命令。
 
 ```text
 /mcp-connector prompt <server> <prompt> [JSON arguments]

@@ -118,6 +118,17 @@ window.__ModuleLoader__.load({
       resourcesNoTemplates: '没有 resource templates。',
       resourcesHint: 'Resources 是可以通过 URI 读取的只读上下文数据；Resource templates 是带参数的 URI 模板。',
       resourcesPanelTitle: 'Resources 和 resource templates',
+      viewPrompts: '查看 prompts',
+      hidePrompts: '收起 prompts',
+      promptsTitle: 'Prompts',
+      promptsCount: '{count} 个',
+      promptsLoading: '正在读取 prompts…',
+      promptsRefresh: '刷新',
+      promptsError: '读取 prompts 失败：{error}',
+      promptsEmpty: '这个 server 没有提供 prompts。',
+      promptsHint: 'Prompts 是用户触发的提示词模板，不会自动进入模型上下文；用 /mcp-connector prompt <server> <prompt> [JSON] 加载。',
+      promptArgumentsLabel: '参数：',
+      promptArgumentRequired: '必填',
       nextRetry: '下次重试：{time}',
       reconnectButton: '重连',
       reconnectingButton: '重连中…',
@@ -285,6 +296,17 @@ window.__ModuleLoader__.load({
       resourcesNoTemplates: 'No resource templates.',
       resourcesHint: 'Resources are read-only context data addressed by URI; resource templates are URI patterns with parameters.',
       resourcesPanelTitle: 'Resources and resource templates',
+      viewPrompts: 'View prompts',
+      hidePrompts: 'Hide prompts',
+      promptsTitle: 'Prompts',
+      promptsCount: '{count} item(s)',
+      promptsLoading: 'Loading prompts…',
+      promptsRefresh: 'Refresh',
+      promptsError: 'Could not load prompts: {error}',
+      promptsEmpty: 'This server exposes no prompts.',
+      promptsHint: 'Prompts are user-triggered templates and never enter the model context automatically; load one with /mcp-connector prompt <server> <prompt> [JSON].',
+      promptArgumentsLabel: 'Arguments:',
+      promptArgumentRequired: 'required',
       nextRetry: 'Next retry: {time}',
       reconnectButton: 'Reconnect',
       reconnectingButton: 'Reconnecting…',
@@ -977,6 +999,7 @@ select.mcp-ui-input { width:auto; min-width:150px; }
       const [copiedTool, setCopiedTool] = useState(null)
       const [transfer, setTransfer] = useState(null)
       const [resourceViews, setResourceViews] = useState({})
+      const [promptViews, setPromptViews] = useState({})
       const [pendingActions, setPendingActions] = useState({})
 
       useEffect(() => {
@@ -1328,6 +1351,49 @@ select.mcp-ui-input { width:auto; min-width:150px; }
         if (nextOpen && (!current || current.loaded !== true)) void loadResources(name)
       }, [loadResources, resourceViews])
 
+      const loadPrompts = useCallback(async name => {
+        setPromptViews(previous => ({
+          ...previous,
+          [name]: { ...(previous[name] || {}), loading: true, error: null },
+        }))
+        try {
+          const result = await configForm.act('listPrompts', name)
+          if (result && result.stale) {
+            setPromptViews(previous => ({
+              ...previous,
+              [name]: { ...(previous[name] || {}), loading: false, error: t('actionStale') },
+            }))
+            return
+          }
+          const prompts = result && Array.isArray(result.prompts)
+            ? result.prompts.filter(item => isRecord(item) && typeof item.name === 'string')
+            : []
+          setPromptViews(previous => ({
+            ...previous,
+            [name]: { ...(previous[name] || {}), loading: false, loaded: true, error: null, prompts },
+          }))
+        } catch (error) {
+          setPromptViews(previous => ({
+            ...previous,
+            [name]: {
+              ...(previous[name] || {}),
+              loading: false,
+              error: t('promptsError', { error: String(error && error.message ? error.message : error) }),
+            },
+          }))
+        }
+      }, [configForm, t])
+
+      const togglePrompts = useCallback(name => {
+        const current = promptViews[name]
+        const nextOpen = !(current && current.open)
+        setPromptViews(previous => ({
+          ...previous,
+          [name]: { ...(previous[name] || {}), open: nextOpen },
+        }))
+        if (nextOpen && (!current || current.loaded !== true)) void loadPrompts(name)
+      }, [loadPrompts, promptViews])
+
       const runAction = useCallback(async (kind, name) => {
         if (saving || pendingActions[name]) return
         setPendingActions(previous => ({ ...previous, [name]: kind }))
@@ -1420,6 +1486,24 @@ select.mcp-ui-input { width:auto; min-width:150px; }
           ]),
           title === '' ? null : h('p', { key: 'name', className: 'mcp-ui-resource-name' }, title),
           description === '' ? null : h('p', { key: 'desc', className: 'mcp-ui-tool-desc' }, description),
+        ])
+      }
+
+      function promptEntry(item, key) {
+        const title = typeof item.title === 'string' && item.title.trim() !== '' ? item.title : ''
+        const description = typeof item.description === 'string' && item.description.trim() !== '' ? item.description : ''
+        const args = Array.isArray(item.arguments) ? item.arguments.filter(isRecord) : []
+        const argText = args.map(arg => {
+          const name = String(arg.name)
+          const required = arg.required === true ? ' (' + t('promptArgumentRequired') + ')' : ''
+          const detail = typeof arg.description === 'string' && arg.description.trim() !== '' ? ' — ' + arg.description : ''
+          return name + required + detail
+        }).join('; ')
+        return h('div', { key, className: 'mcp-ui-resource-item' }, [
+          h('code', { key: 'name', className: 'mcp-ui-tool-name' }, String(item.name)),
+          title === '' || title === item.name ? null : h('p', { key: 'title', className: 'mcp-ui-resource-name' }, title),
+          description === '' ? null : h('p', { key: 'desc', className: 'mcp-ui-tool-desc' }, description),
+          argText === '' ? null : h('p', { key: 'args', className: 'mcp-ui-tool-desc' }, t('promptArgumentsLabel') + ' ' + argText),
         ])
       }
 
@@ -1535,6 +1619,10 @@ select.mcp-ui-input { width:auto; min-width:150px; }
             const resourcesOpen = resourceView.open === true
             const resourceEntries = Array.isArray(resourceView.resources) ? resourceView.resources : []
             const resourceTemplateEntries = Array.isArray(resourceView.resourceTemplates) ? resourceView.resourceTemplates : []
+            const promptsId = 'mcp-ui-prompts-' + name
+            const promptView = isRecord(promptViews[name]) ? promptViews[name] : {}
+            const promptsOpen = promptView.open === true
+            const promptEntries = Array.isArray(promptView.prompts) ? promptView.prompts : []
             return h('article', { key: name, className: 'mcp-ui-card', 'data-enabled': serverEnabled }, [
               h('div', { key: 'head', className: 'mcp-ui-card-head' }, [
                 h('code', { key: 'name', className: 'mcp-ui-name' }, name),
@@ -1593,6 +1681,14 @@ select.mcp-ui-input { width:auto; min-width:150px; }
                   'aria-controls': resourcesId,
                   onClick: () => toggleResources(name),
                 }, t(resourcesOpen ? 'hideResources' : 'viewResources')),
+                h('button', {
+                  key: 'prompts',
+                  type: 'button',
+                  className: 'mcp-ui-btn',
+                  'aria-expanded': promptsOpen,
+                  'aria-controls': promptsId,
+                  onClick: () => togglePrompts(name),
+                }, t(promptsOpen ? 'hidePrompts' : 'viewPrompts')),
                 h('button', {
                   key: 'reconnect',
                   type: 'button',
@@ -1726,6 +1822,30 @@ select.mcp-ui-input { width:auto; min-width:150px; }
                                   resourceTemplateEntries.map((item, index) => resourceEntry(item, 'template-' + index, true))),
                             ]),
                           ])
+                      : null,
+              ]) : null,
+              promptsOpen ? h('div', { key: 'prompts', id: promptsId, className: 'mcp-ui-tool-list' }, [
+                h('div', { key: 'title-row', className: 'mcp-ui-tool-list-head' }, [
+                  h('p', { key: 'title', className: 'mcp-ui-section-title' },
+                    t('promptsTitle') + ' · ' + t('promptsCount', { count: promptEntries.length })),
+                  h('button', {
+                    key: 'refresh',
+                    type: 'button',
+                    className: 'mcp-ui-btn mcp-ui-btn-small',
+                    disabled: promptView.loading === true,
+                    onClick: () => void loadPrompts(name),
+                  }, t('promptsRefresh')),
+                ]),
+                h('p', { key: 'hint', className: 'mcp-ui-hint' }, t('promptsHint')),
+                promptView.loading === true
+                  ? h('p', { key: 'loading', className: 'mcp-ui-tool-empty' }, t('promptsLoading'))
+                  : promptView.error !== undefined && promptView.error !== null
+                    ? h('p', { key: 'error', className: 'mcp-ui-error', role: 'alert' }, promptView.error)
+                    : promptView.loaded === true
+                      ? (promptEntries.length === 0
+                        ? h('p', { key: 'empty', className: 'mcp-ui-tool-empty' }, t('promptsEmpty'))
+                        : h('div', { key: 'list', className: 'mcp-ui-resource-list' },
+                          promptEntries.map((item, index) => promptEntry(item, 'prompt-' + index))))
                       : null,
               ]) : null,
               pendingRemove === name ? h('div', { key: 'confirm', className: 'mcp-ui-confirm' }, [

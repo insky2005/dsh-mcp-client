@@ -14,6 +14,7 @@
 - OAuth 退出授权 / 清除凭据：新增 `/mcp-connector logout <serverName>` 和管理 API 的 `action: "logout"`，可删除已保存的 OAuth record（access/refresh token、动态客户端注册、discovery 状态），关闭当前会话并回到需要重新授权的 `authorizing` 状态；管理页 OAuth server 增加“退出授权”按钮和内联确认。授权等待中会拒绝清除。
 - 配置导入 / 导出：管理页顶部新增导入/导出面板，支持 JSON 和 YAML、粘贴或选择文件、复制和下载；导出采用通用的 `.mcp.json` `mcpServers` 形状（`type: stdio | http`），DSH 专有字段放在 `x-dsh`，导入时完整还原且也接受 VS Code `servers` / 原生 `servers`。支持合并（同名覆盖）或替换全部，未知字段给出 warning，SSE 与配置校验错误会拒绝整次导入。管理 API 增加 `exportConfig` 与 `importConfig` 请求分支。
 - 在管理页按需查看 resources 和 resource templates：每个 server 卡片新增“查看 resources”，通过 `action: "listResources"` 调用该连接的 `resources/list` 与 `resources/templates/list`，显示 URI / URI template、名称、描述和 mimeType；支持刷新，空清单和错误状态可见，不修改配置。
+- 在管理页按需查看 prompts：每个 server 卡片新增“查看 prompts”，通过 `action: "listPrompts"` 调用该连接的 `prompts/list`，显示名称、标题、描述和 arguments（含是否 required）；支持刷新，空清单和错误状态可见，不修改配置。
 - 插件页的 MCP Connector 配置页加入可视化 MCP server 管理：列表、添加、编辑、删除；支持 stdio / Streamable HTTP 字段、OAuth 开关、超时和自动重连设置。
 - MCP Connector 配置页为每个 server 显示实时连接状态，并可查看已注册的 tools（公开名和描述）、立即重连、OAuth 授权；页面每 3 秒刷新状态，重连与授权沿用 `/mcp-connector reconnect` / `auth` 的连接逻辑。
 - 新增侧边栏 **MCP Connector** 面板入口：注册 `sidebar.panellist` 图标项与 `main` 独立页面，点击即可直接打开 server 管理页；页面与插件页配置入口共用同一份客户端状态与同源管理 API。

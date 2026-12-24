@@ -61,6 +61,12 @@ export interface ServerAdminResourceList {
   resourceTemplates: readonly unknown[]
 }
 
+/** Prompt listing returned by the management page's on-demand listPrompts action. */
+export interface ServerAdminPromptList {
+  /** MCP `prompts/list` entries: name, optional title, description and argument declarations. */
+  prompts: readonly unknown[]
+}
+
 /** Minimal face of `ctx.get('configEditor')` needed here. */
 export interface ServerAdminConfigEditor {
   configuration(): readonly AdminConfigView[]
@@ -98,6 +104,8 @@ export interface ServerAdminOptions {
   clearOAuth(serverName: string): Promise<void>
   /** List the resources and resource templates advertised by one live server. */
   listResources(serverName: string): Promise<ServerAdminResourceList>
+  /** List the prompt templates advertised by one live server. */
+  listPrompts(serverName: string): Promise<ServerAdminPromptList>
   /** Optional warning logger for failed writes. */
   onWarning?(message: string): void
 }
@@ -346,12 +354,13 @@ export class ServerAdminApi {
   private async handleAction(res: ServerResponse, body: Record<string, unknown>): Promise<void> {
     const action = body.action
     const serverName = body.serverName
-    if ((action !== 'reconnect' && action !== 'authorize' && action !== 'logout' && action !== 'listResources')
+    if ((action !== 'reconnect' && action !== 'authorize' && action !== 'logout'
+      && action !== 'listResources' && action !== 'listPrompts')
       || typeof serverName !== 'string' || serverName === ''
       || body.servers !== undefined) {
       sendJson(res, 400, {
         ok: false,
-        error: 'Expected { revision, action: "reconnect" | "authorize" | "logout" | "listResources", serverName }.',
+        error: 'Expected { revision, action: "reconnect" | "authorize" | "logout" | "listResources" | "listPrompts", serverName }.',
       })
       return
     }
@@ -380,7 +389,7 @@ export class ServerAdminApi {
       } else if (action === 'logout') {
         await this.options.clearOAuth(serverName)
         sendJson(res, 200, { ok: true, action, serverName, outcome: 'cleared' })
-      } else {
+      } else if (action === 'listResources') {
         const listed = await this.options.listResources(serverName)
         sendJson(res, 200, {
           ok: true,
@@ -389,6 +398,9 @@ export class ServerAdminApi {
           resources: listed.resources,
           resourceTemplates: listed.resourceTemplates,
         })
+      } else {
+        const listed = await this.options.listPrompts(serverName)
+        sendJson(res, 200, { ok: true, action, serverName, prompts: listed.prompts })
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)

@@ -2492,6 +2492,19 @@ describe('browser server management runtime API', () => {
         expect.objectContaining({ uriTemplate: FAKE_RESOURCE_TEMPLATE }),
       ]))
 
+      const prompts = await adminCall(web, 'POST', { revision, action: 'listPrompts', serverName: 'demo' })
+      expect(prompts.status).toBe(200)
+      const promptBody = prompts.json() as {
+        prompts: Array<{ name: string; description?: string; arguments?: Array<{ name: string; required?: boolean }> }>
+      }
+      expect(promptBody.prompts).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          name: 'greeting',
+          description: 'Greet a person by name.',
+          arguments: expect.arrayContaining([expect.objectContaining({ name: 'name', required: true })]),
+        }),
+      ]))
+
       const invalid = await adminCall(web, 'POST', { revision, action: 'authorize', serverName: 'demo' })
       expect(invalid.status).toBe(400)
       expect((invalid.json() as { error: string }).error).toContain('OAuth is not configured')

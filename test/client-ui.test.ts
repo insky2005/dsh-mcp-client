@@ -124,6 +124,21 @@ async function createHarness(initialServers: Record<string, unknown> = {
                 ],
               }), { status: 200 })
             }
+            if (body!.action === 'listPrompts') {
+              return new Response(JSON.stringify({
+                ok: true,
+                action: 'listPrompts',
+                serverName: body!.serverName,
+                prompts: [
+                  {
+                    name: 'greeting',
+                    title: 'Greeting',
+                    description: 'Greet a person by name.',
+                    arguments: [{ name: 'name', description: 'Who to greet.', required: true }],
+                  },
+                ],
+              }), { status: 200 })
+            }
             return new Response(JSON.stringify({ ok: false, error: 'unsupported action' }), { status: 400 })
           }
           if (body!.exportConfig !== undefined) {
@@ -605,6 +620,30 @@ describe('MCP server management client page', () => {
 
       await clickInCard(h.renderer, 'demo', 'Hide resources')
       expect(text(h.renderer)).not.toContain('note://welcome')
+    } finally {
+      await TestRenderer.act(async () => { h.renderer.unmount() })
+      h.restoreFetch()
+    }
+  }, 30_000)
+
+  it('loads and displays prompt templates and their arguments on demand', async () => {
+    const h = await createHarness()
+    try {
+      await TestRenderer.act(async () => { h.renderer.update(React.createElement(h.component, { view: 'page' })) })
+      expect(text(h.renderer)).not.toContain('Greet a person by name.')
+      await clickInCard(h.renderer, 'demo', 'View prompts')
+      await flush()
+      await flush()
+      expect(text(h.renderer)).toContain('Prompts')
+      expect(text(h.renderer)).toContain('greeting')
+      expect(text(h.renderer)).toContain('Greet a person by name.')
+      expect(text(h.renderer)).toContain('Arguments:')
+      expect(text(h.renderer)).toContain('name (required)')
+      expect(text(h.renderer)).toContain('Who to greet.')
+      expect(h.actions.some(action => action.action === 'listPrompts' && action.serverName === 'demo')).toBe(true)
+
+      await clickInCard(h.renderer, 'demo', 'Hide prompts')
+      expect(text(h.renderer)).not.toContain('Greet a person by name.')
     } finally {
       await TestRenderer.act(async () => { h.renderer.unmount() })
       h.restoreFetch()

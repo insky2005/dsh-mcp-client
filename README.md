@@ -9,7 +9,7 @@ DSH 的 MCP 连接器插件。它通过官方 `@modelcontextprotocol/client` SDK
 ```sh
 # `npm pack` 的输出由 .npmrc 放到 dist/
 npm pack
-dsh plugin --profile desktop add ./dist/insky2005-dsh-mcp-client-0.9.0.tgz
+dsh plugin --profile desktop add ./dist/insky2005-dsh-mcp-client-0.10.0.tgz
 ```
 
 也可以在 DSH 的 **插件 → 添加插件 → 安装第三方插件** 中选择本目录或 tarball。安装后输入 `/mcp-connector status` 查看连接状态。

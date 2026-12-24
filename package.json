@@ -1,6 +1,6 @@
 {
   "name": "@insky2005/dsh-mcp-client",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "A DSH MCP connector that bridges external MCP servers into DSH tools, resources, prompts, elicitation, subscriptions, tasks, reconnect and OAuth.",
   "type": "module",
   "license": "MIT",

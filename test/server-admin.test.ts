@@ -194,6 +194,103 @@ describe('server-management admin API', () => {
     }
   })
 
+  it('exports the server map as standard mcp.json JSON or YAML', async () => {
+    const h = harness({
+      old: { transport: 'stdio', command: 'node', args: ['srv.js'], disabledTools: ['danger'], enabled: false },
+      remote: { transport: 'streamable-http', url: 'https://example.test/mcp', headers: { 'X-Test': '1' } },
+    })
+    try {
+      const initial = await call(h.route, 'GET')
+      const revision = (initial.json() as { revision: string }).revision
+      const exported = await call(h.route, 'POST', { revision, exportConfig: { format: 'json' } }, adminHeaders())
+      expect(exported.status()).toBe(200)
+      const json = exported.json() as { filename: string; format: string; text: string }
+      expect(json.filename).toBe('mcp.json')
+      expect(json.format).toBe('json')
+      const document = JSON.parse(json.text) as { mcpServers: Record<string, Record<string, unknown>> }
+      expect(document.mcpServers.old).toMatchObject({ type: 'stdio', command: 'node', args: ['srv.js'] })
+      expect(document.mcpServers.old!['x-dsh']).toMatchObject({ enabled: false, disabledTools: ['danger'] })
+      expect(document.mcpServers.remote).toMatchObject({ type: 'http', url: 'https://example.test/mcp' })
+
+      const yaml = await call(h.route, 'POST', { revision, exportConfig: { format: 'yaml' } }, adminHeaders())
+      expect(yaml.status()).toBe(200)
+      const yamlBody = yaml.json() as { filename: string; text: string }
+      expect(yamlBody.filename).toBe('mcp.yaml')
+      expect(yamlBody.text).toContain('mcpServers:')
+      expect(yamlBody.text).toContain('type: stdio')
+      expect(h.edits).toHaveLength(0)
+
+      const bad = await call(h.route, 'POST', { revision, exportConfig: { format: 'xml' } }, adminHeaders())
+      expect(bad.status()).toBe(400)
+    } finally {
+      h.dispose()
+    }
+  })
+
+  it('imports JSON mcp.json with merge support, warnings, and config validation', async () => {
+    const h = harness({ old: { transport: 'stdio', command: 'node' } })
+    try {
+      const initial = await call(h.route, 'GET')
+      const revision = (initial.json() as { revision: string }).revision
+      const invalid = await call(h.route, 'POST', { revision, importConfig: { text: '{ not-json' } }, adminHeaders())
+      expect(invalid.status()).toBe(400)
+      expect(h.edits).toHaveLength(0)
+
+      const text = JSON.stringify({ mcpServers: {
+        demo: { type: 'http', url: 'https://example.test/mcp' },
+        added: { type: 'stdio', command: 'node', extra: 'ignored' },
+      } })
+      const imported = await call(h.route, 'POST', {
+        revision, importConfig: { text, format: 'json', mode: 'merge' },
+      }, adminHeaders())
+      expect(imported.status()).toBe(200)
+      expect(imported.json()).toMatchObject({ ok: true, mode: 'merge', format: 'json', imported: 2 })
+      expect((imported.json() as { warnings: string[] }).warnings).toEqual(['server "added": ignored unknown field "extra"'])
+      expect(h.edits).toHaveLength(1)
+      const servers = (h.edits[0]!.result as { servers: Record<string, Record<string, unknown>> }).servers
+      expect(servers.old).toMatchObject({ transport: 'stdio', command: 'node', enabled: true })
+      expect(servers.demo).toMatchObject({ transport: 'streamable-http', url: 'https://example.test/mcp' })
+      expect(servers.added).toMatchObject({ transport: 'stdio', command: 'node' })
+
+      const repeat = await call(h.route, 'POST', { revision, importConfig: { text, mode: 'merge' } }, adminHeaders())
+      expect(repeat.status()).toBe(409)
+    } finally {
+      h.dispose()
+    }
+  })
+
+  it('imports YAML with replace mode and rejects invalid server fields', async () => {
+    const h = harness({ old: { transport: 'stdio', command: 'node' } })
+    try {
+      const initial = await call(h.route, 'GET')
+      const revision = (initial.json() as { revision: string }).revision
+      const bad = await call(h.route, 'POST', {
+        revision, importConfig: { text: 'mcpServers:\n  new:\n    type: stdio\n', format: 'yaml' },
+      }, adminHeaders())
+      expect(bad.status()).toBe(400)
+      expect(h.edits).toHaveLength(0)
+
+      const yaml = [
+        'mcpServers:',
+        '  new:',
+        '    type: http',
+        '    url: https://example.test/mcp',
+        '    disabledTools: [echo]',
+        '',
+      ].join('\n')
+      const imported = await call(h.route, 'POST', {
+        revision, importConfig: { text: yaml, format: 'yaml', mode: 'replace' },
+      }, adminHeaders())
+      expect(imported.status()).toBe(200)
+      expect(imported.json()).toMatchObject({ ok: true, mode: 'replace', format: 'yaml', imported: 1 })
+      const servers = (h.edits[0]!.result as { servers: Record<string, unknown> }).servers
+      expect(servers).not.toHaveProperty('old')
+      expect(servers).toMatchObject({ new: { transport: 'streamable-http', url: 'https://example.test/mcp', disabledTools: ['echo'] } })
+    } finally {
+      h.dispose()
+    }
+  })
+
   it('accepts DSH Desktop forwarded requests that carry no Origin, but still refuses cross-site ones', async () => {
     const h = harness()
     try {

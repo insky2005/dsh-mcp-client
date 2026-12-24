@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from 'vitest'
 import React from 'react'
 import TestRenderer from 'react-test-renderer'
 import type { ReactTestRenderer, ReactTestInstance } from 'react-test-renderer'
+import { exportConfigTransfer, parseConfigTransfer } from '../src/config-transfer.js'
 
 const CLIENT_PATH = fileURLToPath(new URL('../client.js', import.meta.url))
 
@@ -76,6 +77,8 @@ async function createHarness(initialServers: Record<string, unknown> = {
           servers?: Record<string, unknown>
           action?: string
           serverName?: string
+          exportConfig?: { format: string }
+          importConfig?: { text: string; format?: string; mode?: string }
         }
       : undefined
     const response = init?.method === 'POST'
@@ -108,6 +111,38 @@ async function createHarness(initialServers: Record<string, unknown> = {
               return new Response(JSON.stringify({ ok: true, action: 'logout', serverName: body!.serverName, outcome: 'cleared' }), { status: 200 })
             }
             return new Response(JSON.stringify({ ok: false, error: 'unsupported action' }), { status: 400 })
+          }
+          if (body!.exportConfig !== undefined) {
+            if (body!.revision !== revision) {
+              return new Response(JSON.stringify({ ok: false, error: 'stale revision' }), { status: 409 })
+            }
+            const format = body!.exportConfig.format === 'yaml' ? 'yaml' : 'json'
+            const exported = exportConfigTransfer(servers, format)
+            return new Response(JSON.stringify({
+              ok: true, format, filename: exported.filename, text: exported.text,
+            }), { status: 200 })
+          }
+          if (body!.importConfig !== undefined) {
+            if (body!.revision !== revision) {
+              return new Response(JSON.stringify({ ok: false, error: 'stale revision' }), { status: 409 })
+            }
+            let parsed
+            try {
+              parsed = parseConfigTransfer(body!.importConfig.text, body!.importConfig.format as never ?? 'auto')
+            } catch (error) {
+              return new Response(JSON.stringify({ ok: false, error: String((error as Error).message) }), { status: 400 })
+            }
+            const mode = body!.importConfig.mode === 'merge' ? 'merge' : 'replace'
+            const nextServers = mode === 'merge' ? { ...servers, ...parsed.servers } : parsed.servers
+            calls.push({ ops: [{ op: 'set', path: ['servers'], value: nextServers }], revision: body!.revision })
+            servers = structuredClone(nextServers)
+            runtime = Object.fromEntries(Object.keys(servers).map(name =>
+              [name, runtime[name] ?? { status: { state: 'connecting' }, tools: [] }]))
+            sequence += 1
+            revision = `rev-${sequence}`
+            return new Response(JSON.stringify({
+              ok: true, mode, format: parsed.format, imported: Object.keys(parsed.servers).length, warnings: parsed.warnings,
+            }), { status: 200 })
           }
           calls.push({ ops: [{ op: 'set', path: ['servers'], value: body!.servers }], revision: body!.revision })
           if (body!.revision !== revision) {
@@ -542,4 +577,48 @@ describe('MCP server management client page', () => {
     expect(source).toContain('color:var(--dsw-alias-label-primary-foreground, #fff)')
     expect(source).not.toContain('mcp-ui-btn-primary { background:var(--dsw-alias-brand-primary); border-color:var(--dsw-alias-brand-primary); color:#fff; }')
   })
+
+  it('exports mcp.json in JSON and YAML, then imports it with the selected mode', async () => {
+    const h = await createHarness({
+      demo: { transport: 'stdio', command: 'node', args: ['server.js'] },
+    })
+    try {
+      await TestRenderer.act(async () => { h.renderer.update(React.createElement(h.component, { view: 'page' })) })
+      await clickNamed(h.renderer, 'Export config')
+      await flush()
+      await flush()
+      expect(text(h.renderer)).toContain('Export format')
+      expect(control(h.renderer, 'mcp-ui-transfer-text').props.value).toContain('"mcpServers"')
+      expect(control(h.renderer, 'mcp-ui-transfer-text').props.value).toContain('"type": "stdio"')
+
+      await clickNamed(h.renderer, 'YAML')
+      await flush()
+      await flush()
+      expect(control(h.renderer, 'mcp-ui-transfer-text').props.value).toContain('mcpServers:')
+
+      await clickNamed(h.renderer, 'Close')
+      expect(text(h.renderer)).not.toContain('Export format')
+      await clickNamed(h.renderer, 'Import config')
+      expect(text(h.renderer)).toContain('Import mode')
+
+      const importText = JSON.stringify({
+        mcpServers: { fresh: { type: 'http', url: 'https://example.test/mcp' } },
+      })
+      await TestRenderer.act(async () => {
+        control(h.renderer, 'mcp-ui-transfer-text').props.onChange({ target: { value: importText } })
+      })
+      await TestRenderer.act(async () => {
+        control(h.renderer, 'mcp-ui-import-mode').props.onChange({ target: { value: 'replace' } })
+      })
+      await clickNamed(h.renderer, 'Parse and import')
+      await flush()
+      await flush()
+      expect((h.getServers() as Record<string, unknown>).fresh).toBeDefined()
+      expect((h.getServers() as Record<string, unknown>).demo).toBeUndefined()
+      expect(text(h.renderer)).toContain('Imported 1 server(s).')
+    } finally {
+      await TestRenderer.act(async () => { h.renderer.unmount() })
+      h.restoreFetch()
+    }
+  }, 30_000)
 })

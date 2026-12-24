@@ -86,6 +86,37 @@
 
 界面写入的就是 profile patch 里的 `config.servers`。浏览器通过需要登录的同源管理 API `/dsh-mcp-client/admin/servers` 读取和提交；`GET` 同时返回当前 plugin generation 的实时 `runtime`（各 server 的 `status` 和已发现 `tools`，每个 tool 带启用状态及详情）。保存调用 `configEditor.editRow`，经 Loader 的正常配置重载路径校验并重建连接。请求还会校验自定义请求头、当前配置 revision 和请求来源，避免跨站写入与过期覆盖；Host 拒绝修改时界面会提示保存失败。来源校验与 DSH 自身规则一致：带 `Origin` 时必须是当前 Host 或 Desktop 的 `dsh-app://app`，缺失 `Origin` 视为同源（路由仍要求已登录的 Peer），并拒绝 `Sec-Fetch-Site: cross-site`。DSH Desktop 页面从 `dsh-app://app` 加载，其已认证的转发器会剥离 `Origin` 后再交给 Host；此前插件只接受严格相等的 Origin，桌面版点 Authorize 会得到 `Cross-origin requests are not allowed.`，现在已兼容。`runtime` 由 `src/index.ts` 从当前连接和工具注册派生，tool 清单随 `tools/list_changed` 更新。重连、授权和退出授权是同一个 JSON 路由上的 `{ revision, action: "reconnect" | "authorize" | "logout", serverName }` 请求：重连直接调用该 server 的 `connection.reconnectNow()`（被动授权，不打开浏览器）；授权对启用了 `oauth` 的 streamable-http server 调用 `connection.authorize()`（显式授权，会打开浏览器）；退出授权调用 `connection.clearOAuthCredentials()` 并返回 `outcome: "cleared"`，清除凭据且不打开浏览器。未配置 OAuth 的 server 会返回明确错误。已停用的 server 不接受这些 action（返回 400 与明确错误）；同一 server 上并发的 action 返回 409；action 不改写配置，也不会触发插件重载。命令行 `/mcp-connector status`、`reconnect`、`auth` 和 `logout` 仍然可用，并与这些界面操作使用同一套连接状态。
 
+## 配置导入 / 导出（v0.10.0）
+
+管理页顶部的 **导入配置** / **导出配置** 可以在 JSON 和 YAML 之间迁移备份；相关接口沿用 `/dsh-mcp-client/admin/servers` 的登录、同源、请求头和 revision 校验，不增加新路由。MCP 协议本身没有正式规定统一的配置文件格式；这里采用常见客户端通用的 `.mcp.json` 的 `mcpServers` 形状，并提供 `x-dsh` 扩展区保存 DSH 专有字段。
+
+```json
+{
+  "mcpServers": {
+    "local": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["server.js"],
+      "env": {},
+      "x-dsh": {
+        "enabled": true,
+        "disabledTools": ["slow"],
+        "toolCallTimeoutMs": 60000,
+        "reconnect": { "enabled": true, "initialDelayMs": 500, "maxDelayMs": 30000, "maxAttempts": 10 }
+      }
+    },
+    "remote": { "type": "http", "url": "https://mcp.example.com/mcp", "headers": {} }
+  }
+}
+```
+
+- `type: "stdio"` 条目使用 `command` / `args` / `env` / `cwd`；`type: "http"` 条目使用 `url` / `headers`。导出时 streamable-http 写成常见的 `type: "http"`；导入也接受 `streamable-http`、`streamableHttp`、`streamable_http` 别名，以及省略 `type` 时按 `url` → HTTP、`command` → stdio 推断。SSE 不受支持，会拒绝该次导入并说明原因。
+- DSH 专有字段 `enabled`、`disabledTools`、`reconnect`、`toolCallTimeoutMs`、`elicitationTimeoutMs`、`elicitationQuestionTimeoutMs` 和 `oauth` 导出在每项的 `x-dsh` 对象中；其他客户端可以忽略，导回本插件时可完整还原。导入也接受这些字段直接写在项上。
+- 导入根的两种形状都接受：常见 `.mcp.json` 的 `mcpServers`，或 VS Code 使用的 `servers`（也兼容本插件原生 `servers` 条目）。同一文档不能同时出现两者。标准形状中没有声明的字段会被忽略并在结果中列为 warning；使用了它不认识的 `type`、缺命令/URL 或配置校验失败时整次导入失败，不会写入半份配置。标准条目中的 `disabled: true` 会对应 `enabled: false`。
+- 导入方式：`merge` 合并同名覆盖、保留其他 server；`replace` 替换全部 `servers`。管理页的导入面板默认合并；API 省略 `mode` 时默认 `replace`。成功导入会把结果交给 `configEditor.editRow`，沿 Loader 正常路径重载连接与状态。
+- 导出包含配置中的字面值；`${credential:NAME}` 模板保持原样、不会被解析成凭据值，但如果你在 `env` / `headers` 里直接写了 secret，它会原样出现在导出文件里，备份和分享时请留意。
+- API：`POST { revision, exportConfig: { format: "json" | "yaml" } }` 返回 `{ ok, format, filename, text }`（文件名 `mcp.json` / `mcp.yaml`）；`POST { revision, importConfig: { text, format?: "auto" | "json" | "yaml", mode?: "replace" | "merge" } }` 返回 `{ ok, mode, format, imported, warnings }`。`format` 省略时为自动识别，JSON / YAML 解析都失败或配置校验失败返回 400，revision 过期返回 409。界面支持粘贴文本或选择 `.json` / `.yaml` / `.yml` 文件，并可复制导出文本或下载文件。
+
 ## 自动重连（v0.7 起）
 
 每个已成功建立过的连接断开后，插件按 `reconnect` 策略进行有界指数退避重连：
@@ -478,6 +509,6 @@ npm pack --dry-run   # tarball 目标目录由 .npmrc 指定为 dist/
 npm pack             # 输出 dist/insky2005-dsh-mcp-client-0.10.0.tgz
 ```
 
-源码在 `src/`：`index.ts`（插件入口）、`config.ts`（配置 schema）、`connection.ts`（官方 SDK 连接、重连 supervisor 与 tool/resource/prompt/elicitation 请求）、`templates.ts`（凭据模板解析/脱敏）、`oauth.ts`（OAuth callback 路由、凭据记录、刷新与授权流程）、`naming.ts`（公开工具名）、`tools.ts`（tools 桥接与事务性注册）、`prompts.ts`（`/mcp-connector prompt` 与 prompt 渲染）、`elicitation.ts`（elicitation schema → userQuestions 映射）、`status.ts`（`/mcp-connector status`）、`connector-command.ts`（统一命令入口）、`server-admin.ts`（管理 API）、`url-open.ts`（host 默认浏览器打开）、`url-consent.ts`（一次性 URL consent 路由）。测试使用官方 SDK 写的假 MCP server（`test/fake-server.ts`）：`modern` 只接受 2026 协议，`legacy` 走旧协议；它同时提供 text、blob、template、会失败的 resource，text、多角色、非文本内容的 prompts，以及 form / URL elicitation 与 MRTR 工具；HTTP 由 `createMcpHandler` / `legacyStatelessFallback` 提供。`test/oauth-server.ts` 是测试用的 OAuth authorization server + 受保护 MCP 代理；`test/legacy-task-server.ts` 提供 legacy Tasks 流程。
+源码在 `src/`：`index.ts`（插件入口）、`config.ts`（配置 schema）、`config-transfer.ts`（mcp.json / JSON / YAML 导入导出与归一化）、`connection.ts`（官方 SDK 连接、重连 supervisor 与 tool/resource/prompt/elicitation 请求）、`templates.ts`（凭据模板解析/脱敏）、`oauth.ts`（OAuth callback 路由、凭据记录、刷新与授权流程）、`naming.ts`（公开工具名）、`tools.ts`（tools 桥接与事务性注册）、`prompts.ts`（`/mcp-connector prompt` 与 prompt 渲染）、`elicitation.ts`（elicitation schema → userQuestions 映射）、`status.ts`（`/mcp-connector status`）、`connector-command.ts`（统一命令入口）、`server-admin.ts`（管理 API）、`url-open.ts`（host 默认浏览器打开）、`url-consent.ts`（一次性 URL consent 路由）。测试使用官方 SDK 写的假 MCP server（`test/fake-server.ts`）：`modern` 只接受 2026 协议，`legacy` 走旧协议；它同时提供 text、blob、template、会失败的 resource，text、多角色、非文本内容的 prompts，以及 form / URL elicitation 与 MRTR 工具；HTTP 由 `createMcpHandler` / `legacyStatelessFallback` 提供。`test/oauth-server.ts` 是测试用的 OAuth authorization server + 受保护 MCP 代理；`test/legacy-task-server.ts` 提供 legacy Tasks 流程。
 
 发布前先完成本地目录和 tarball 验证。`npm pack` 生成的 tarball 位于 `dist/`；`npm pack --dry-run` 应包含 `lib/`、`cordis.patch.yml`、`locale/*.json`、`icon.svg`、`README.md` 和 `CHANGELOG.md`。发布命令为 `npm publish --access public`；v0.10.0 尚未自动发布。

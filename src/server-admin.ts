@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { ServerState } from './status.js'
+import { exportConfigTransfer, parseConfigTransfer, validateConfigServers } from './config-transfer.js'
 
 /** Shared with client.js; same-origin authenticated route. */
 export const SERVER_ADMIN_PATH = '/dsh-mcp-client/admin/servers'
@@ -208,7 +209,7 @@ export class ServerAdminApi {
         return
       }
       if (!isRecord(body) || typeof body.revision !== 'string') {
-        sendJson(res, 400, { ok: false, error: 'Expected { revision, servers } or { revision, action, serverName }.' })
+        sendJson(res, 400, { ok: false, error: 'Expected a server configuration request with a revision.' })
         return
       }
       if (body.revision !== this.revision) {
@@ -217,6 +218,14 @@ export class ServerAdminApi {
       }
       if (body.action !== undefined) {
         await this.handleAction(res, body)
+        return
+      }
+      if (body.exportConfig !== undefined) {
+        this.handleExport(res, body.exportConfig)
+        return
+      }
+      if (body.importConfig !== undefined) {
+        await this.handleImport(res, body.importConfig)
         return
       }
       if (!isRecord(body.servers)) {
@@ -252,6 +261,76 @@ export class ServerAdminApi {
       this.options.onWarning?.(`mcp-client: server management request failed: ${error instanceof Error ? error.message : String(error)}`)
       sendJson(res, 500, { ok: false, error: 'The server management request failed.' })
     }
+  }
+
+  /** Serialize the active server list in a portable, standard `.mcp.json` shape. */
+  private handleExport(res: ServerResponse, spec: unknown): void {
+    if (!isRecord(spec) || (spec.format !== 'json' && spec.format !== 'yaml')) {
+      sendJson(res, 400, { ok: false, error: 'Expected { revision, exportConfig: { format: "json" | "yaml" } }.' })
+      return
+    }
+    const exported = exportConfigTransfer(this.options.getServers(), spec.format)
+    sendJson(res, 200, {
+      ok: true,
+      format: spec.format,
+      filename: exported.filename,
+      text: exported.text,
+    })
+  }
+
+  /** Parse a JSON/YAML config document and replace or merge the active server list. */
+  private async handleImport(res: ServerResponse, spec: unknown): Promise<void> {
+    if (!isRecord(spec)
+      || typeof spec.text !== 'string'
+      || (spec.format !== undefined && spec.format !== 'auto' && spec.format !== 'json' && spec.format !== 'yaml')
+      || (spec.mode !== undefined && spec.mode !== 'replace' && spec.mode !== 'merge')) {
+      sendJson(res, 400, {
+        ok: false,
+        error: 'Expected { revision, importConfig: { text, format?: "auto" | "json" | "yaml", mode?: "replace" | "merge" } }.',
+      })
+      return
+    }
+    const mode = spec.mode ?? 'replace'
+    let parsed
+    try {
+      parsed = parseConfigTransfer(spec.text, spec.format ?? 'auto')
+    } catch (error) {
+      sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) })
+      return
+    }
+    let servers: Record<string, unknown>
+    try {
+      servers = mode === 'merge'
+        ? validateConfigServers({ ...this.options.getServers(), ...parsed.servers })
+        : parsed.servers
+    } catch (error) {
+      sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) })
+      return
+    }
+
+    const view = this.findConfigView()
+    if (view === undefined) {
+      sendJson(res, 503, { ok: false, error: 'The MCP Connector configuration entry is not available.' })
+      return
+    }
+
+    this.mutating = true
+    try {
+      await this.options.configEditor.editRow(view.entry, (current) => ({ ...current, servers }))
+    } catch (error) {
+      this.mutating = false
+      const message = error instanceof Error ? error.message : String(error)
+      this.options.onWarning?.(`mcp-client: config import failed: ${message}`)
+      sendJson(res, 400, { ok: false, error: message })
+      return
+    }
+    sendJson(res, 200, {
+      ok: true,
+      mode,
+      format: parsed.format,
+      imported: Object.keys(parsed.servers).length,
+      warnings: parsed.warnings,
+    })
   }
 
   private async handleAction(res: ServerResponse, body: Record<string, unknown>): Promise<void> {

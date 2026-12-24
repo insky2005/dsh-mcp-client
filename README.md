@@ -59,7 +59,28 @@ OAuth 的完整配置字段和行为见 [详细参考](docs/reference.md)。
 
 ## 可视化配置
 
-点侧边栏的 **MCP Connector** 可以直接打开管理页（与 **插件** 页里的 **MCP Connector** 配置页相同）：查看每个 server 的连接状态、展开查看 tools，执行重连、OAuth 授权或退出授权，并添加、编辑或删除 MCP servers；也可配置 stdio / Streamable HTTP、OAuth、超时和自动重连等选项。每个 server 有启用/停用开关，每个 tool 可单独启用/停用；tool 详情还能展开查看 input schema、调用超时和 task 支持信息，并可复制 tool 名。保存后插件会按新配置重新加载连接，状态页会自动刷新。
+点侧边栏的 **MCP Connector** 可以直接打开管理页（与 **插件** 页里的 **MCP Connector** 配置页相同）：查看每个 server 的连接状态、展开查看 tools，执行重连、OAuth 授权或退出授权，并添加、编辑或删除 MCP servers；也可配置 stdio / Streamable HTTP、OAuth、超时和自动重连等选项。每个 server 有启用/停用开关，每个 tool 可单独启用/停用；tool 详情还能展开查看 input schema、调用超时和 task 支持信息，并可复制 tool 名。也可以导入或导出 JSON / YAML 配置。保存后插件会按新配置重新加载连接，状态页会自动刷新。
+
+## 配置导入 / 导出
+
+管理页顶部提供 **导入配置** 和 **导出配置**。导出格式采用常见的 `.mcp.json` 形状（`mcpServers` 映射，Claude Code 等客户端使用同一约定；MCP 协议本身没有正式规定配置文件格式）。JSON 导出为 `mcp.json`，YAML 导出为 `mcp.yaml`：
+
+```json
+{
+  "mcpServers": {
+    "demo": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["/path/to/server.js"],
+      "env": {},
+      "x-dsh": { "enabled": true, "disabledTools": [], "toolCallTimeoutMs": 60000 }
+    },
+    "remote": { "type": "http", "url": "https://mcp.example.com/mcp", "headers": {} }
+  }
+}
+```
+
+DSH 专有设置（`enabled`、`disabledTools`、`reconnect`、超时和 `oauth`）放在 `x-dsh` 中，其他客户端可忽略；再次导入本插件时会完整还原。导入也接受 `mcpServers` 的 Claude Code 形状和 VS Code 的 `servers` 形状，JSON / YAML 可自动识别；`type: http`、`streamable-http` 和没有 `type` 但带 `url`/`command` 的条目会转换为对应的 transport。导入方式可选“合并（同名覆盖，保留其他 server）”或“替换全部 servers”。未知字段会列为提示，SSE 等不支持的 transport 会被拒绝本次导入。导出不会解析 `${credential:NAME}`，但配置里直接写明的值会原样出现在导出文件中，备份请妥善保管。
 
 ## 快速用法
 

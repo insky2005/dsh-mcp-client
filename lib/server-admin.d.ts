@@ -78,6 +78,10 @@ export declare class ServerAdminApi {
     dispose(): void;
     private findConfigView;
     private handle;
+    /** Serialize the active server list in a portable, standard `.mcp.json` shape. */
+    private handleExport;
+    /** Parse a JSON/YAML config document and replace or merge the active server list. */
+    private handleImport;
     private handleAction;
 }
 export declare function createServerAdminApi(options: ServerAdminOptions): ServerAdminApi;

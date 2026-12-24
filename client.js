@@ -75,6 +75,36 @@ window.__ModuleLoader__.load({
       copyToolName: '复制 tool 名',
       copiedToolName: '已复制',
       copyFailed: '复制失败，请手动选择 tool 名。',
+      importExport: '导入 / 导出',
+      exportConfig: '导出配置',
+      importConfig: '导入配置',
+      transferExportTitle: '导出配置',
+      transferImportTitle: '导入配置',
+      exportHint: '导出为通用 mcp.json 的 mcpServers 格式；DSH 扩展字段保存在 x-dsh 中，重新导入不会丢失。',
+      exportFormat: '导出格式',
+      importHint: '粘贴 mcp.json、VS Code servers 或 DSH JSON/YAML 备份，也可以选择文件。',
+      importEmpty: '请粘贴或选择要导入的配置。',
+      importPlaceholder: '粘贴 mcpServers / servers 配置…',
+      importFormat: '格式',
+      importFormatAuto: '自动识别',
+      importFile: '选择文件',
+      importMode: '导入方式',
+      importModeMerge: '合并（同名覆盖，保留其他 server）',
+      importModeReplace: '替换全部 servers',
+      importModeHint: '替换会移除当前列表里未出现在导入内容中的 server。',
+      importSubmit: '解析并导入',
+      importBusy: '导入中…',
+      importSuccess: '已导入 {count} 个 server。',
+      importWarnings: '导入时有 {count} 条提示：',
+      importFailed: '导入失败：{error}',
+      exportFailed: '导出失败：{error}',
+      exportLoading: '正在生成…',
+      copyConfig: '复制配置',
+      configCopied: '已复制配置',
+      copyConfigFailed: '复制失败，请手动选择文本。',
+      downloadConfig: '下载',
+      close: '关闭',
+      fileReadFailed: '读取文件失败：{error}',
       nextRetry: '下次重试：{time}',
       reconnectButton: '重连',
       reconnectingButton: '重连中…',
@@ -199,6 +229,36 @@ window.__ModuleLoader__.load({
       copyToolName: 'Copy tool name',
       copiedToolName: 'Copied',
       copyFailed: 'Copy failed. Select the tool name manually.',
+      importExport: 'Import / Export',
+      exportConfig: 'Export config',
+      importConfig: 'Import config',
+      transferExportTitle: 'Export config',
+      transferImportTitle: 'Import config',
+      exportHint: 'Exports the workspace-compatible mcp.json mcpServers shape; DSH extensions stay under x-dsh and round-trip on import.',
+      exportFormat: 'Export format',
+      importHint: 'Paste mcp.json, VS Code servers, or a DSH JSON/YAML backup, or choose a file.',
+      importEmpty: 'Paste or choose a configuration to import.',
+      importPlaceholder: 'Paste an mcpServers / servers configuration…',
+      importFormat: 'Format',
+      importFormatAuto: 'Auto detect',
+      importFile: 'Choose file',
+      importMode: 'Import mode',
+      importModeMerge: 'Merge (replace matching names, keep the rest)',
+      importModeReplace: 'Replace all servers',
+      importModeHint: 'Replace removes current servers that are not present in the imported config.',
+      importSubmit: 'Parse and import',
+      importBusy: 'Importing…',
+      importSuccess: 'Imported {count} server(s).',
+      importWarnings: 'Import produced {count} warning(s):',
+      importFailed: 'Import failed: {error}',
+      exportFailed: 'Export failed: {error}',
+      exportLoading: 'Generating…',
+      copyConfig: 'Copy config',
+      configCopied: 'Config copied',
+      copyConfigFailed: 'Copy failed. Select the text manually.',
+      downloadConfig: 'Download',
+      close: 'Close',
+      fileReadFailed: 'Could not read the file: {error}',
       nextRetry: 'Next retry: {time}',
       reconnectButton: 'Reconnect',
       reconnectingButton: 'Reconnecting…',
@@ -322,6 +382,52 @@ window.__ModuleLoader__.load({
         value[key] = line.slice(at + 1).trim()
       }
       return { value }
+    }
+
+    async function copyTextToClipboard(text) {
+      let copied = false
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard
+          && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(text)
+          copied = true
+        }
+      } catch {
+        copied = false
+      }
+      if (!copied && typeof document !== 'undefined' && typeof document.execCommand === 'function') {
+        try {
+          const input = document.createElement('textarea')
+          input.value = text
+          input.setAttribute('readonly', '')
+          input.style.position = 'fixed'
+          input.style.opacity = '0'
+          document.body.appendChild(input)
+          input.select()
+          copied = document.execCommand('copy')
+          document.body.removeChild(input)
+        } catch {
+          copied = false
+        }
+      }
+      return copied
+    }
+
+    function downloadTextFile(filename, text, type) {
+      if (typeof document === 'undefined' || typeof Blob === 'undefined'
+        || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return false
+      const url = URL.createObjectURL(new Blob([text], { type }))
+      try {
+        const link = document.createElement('a')
+        link.href = url
+        link.download = filename
+        document.body.appendChild(link)
+        link.click()
+        document.body.removeChild(link)
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(url), 0)
+      }
+      return true
     }
 
     function toDraft(name, server) {
@@ -585,6 +691,7 @@ window.__ModuleLoader__.load({
 .mcp-ui-input:focus-visible { outline:var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary)); outline-offset:1px; }
 .mcp-ui-input[aria-invalid=true] { border-color:var(--dsw-alias-state-error-primary); }
 textarea.mcp-ui-input { min-height:70px; resize:vertical; font-family:var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, Menlo, monospace)); line-height:18px; }
+.mcp-ui-transfer-text { min-height:220px; }
 select.mcp-ui-input { width:auto; min-width:150px; }
 .mcp-ui-hint { margin:0; color:var(--dsw-alias-label-tertiary); font-size:11.5px; line-height:17px; }
 .mcp-ui-error { margin:0; color:var(--dsw-alias-state-error-primary); font-size:11.5px; line-height:17px; }
@@ -762,6 +869,52 @@ select.mcp-ui-input { width:auto; min-width:150px; }
         return isRecord(data) ? data : { ok: true }
       }
 
+      async function exportConfig(format) {
+        const response = await fetch(SERVER_ADMIN_PATH, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-Dsh-Mcp-Client-Admin': '1' },
+          body: JSON.stringify({ revision: snapshot.revision, exportConfig: { format } }),
+        })
+        let data
+        try { data = await response.json() } catch { data = undefined }
+        if (response.status === 409) {
+          await load(2)
+          return { stale: true }
+        }
+        if (!response.ok) {
+          throw new Error(isRecord(data) && typeof data.error === 'string' ? data.error : `HTTP ${response.status}`)
+        }
+        return isRecord(data) ? data : {}
+      }
+
+      async function importConfig(text, format, mode) {
+        const expectedRevision = snapshot.revision
+        let response
+        try {
+          response = await fetch(SERVER_ADMIN_PATH, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', 'X-Dsh-Mcp-Client-Admin': '1' },
+            body: JSON.stringify({ revision: expectedRevision, importConfig: { text, format, mode } }),
+          })
+        } catch (error) {
+          await load(2)
+          throw error
+        }
+        let data
+        try { data = await response.json() } catch { data = undefined }
+        if (response.status === 409) {
+          await load(2)
+          return { stale: true }
+        }
+        if (!response.ok) {
+          throw new Error(isRecord(data) && typeof data.error === 'string' ? data.error : `HTTP ${response.status}`)
+        }
+        await waitForNewRevision(expectedRevision)
+        return isRecord(data) ? data : { ok: true }
+      }
+
       void load()
       return {
         getSnapshot: () => snapshot,
@@ -771,6 +924,8 @@ select.mcp-ui-input { width:auto; min-width:150px; }
         },
         mutate,
         act,
+        exportConfig,
+        importConfig,
         refresh: () => load(1),
         dispose() { disposed = true; listeners.clear() },
       }
@@ -788,6 +943,7 @@ select.mcp-ui-input { width:auto; min-width:150px; }
       const [openTools, setOpenTools] = useState({})
       const [openToolDetails, setOpenToolDetails] = useState({})
       const [copiedTool, setCopiedTool] = useState(null)
+      const [transfer, setTransfer] = useState(null)
       const [pendingActions, setPendingActions] = useState({})
 
       useEffect(() => {
@@ -959,31 +1115,7 @@ select.mcp-ui-input { width:auto; min-width:150px; }
       }, [configForm, saving, servers, snapshot.revision, t, writable])
 
       const copyToolName = useCallback(async name => {
-        let copied = false
-        try {
-          if (typeof navigator !== 'undefined' && navigator.clipboard
-            && typeof navigator.clipboard.writeText === 'function') {
-            await navigator.clipboard.writeText(name)
-            copied = true
-          }
-        } catch {
-          copied = false
-        }
-        if (!copied && typeof document !== 'undefined' && typeof document.execCommand === 'function') {
-          try {
-            const input = document.createElement('textarea')
-            input.value = name
-            input.setAttribute('readonly', '')
-            input.style.position = 'fixed'
-            input.style.opacity = '0'
-            document.body.appendChild(input)
-            input.select()
-            copied = document.execCommand('copy')
-            document.body.removeChild(input)
-          } catch {
-            copied = false
-          }
-        }
+        const copied = await copyTextToClipboard(name)
         if (copied) {
           setCopiedTool(name)
           setNotice(null)
@@ -991,6 +1123,124 @@ select.mcp-ui-input { width:auto; min-width:150px; }
           setNotice({ kind: 'error', text: t('copyFailed') })
         }
       }, [t])
+
+      const openExport = useCallback(async format => {
+        if (snapshot.status !== 'ready') return
+        setNotice(null)
+        setTransfer({ mode: 'export', format, loading: true, text: '', filename: '', error: null, copied: false })
+        try {
+          const result = await configForm.exportConfig(format)
+          if (result && result.stale) {
+            setTransfer(null)
+            setNotice({ kind: 'error', text: t('actionStale') })
+            return
+          }
+          if (!result || typeof result.text !== 'string') throw new Error('Invalid export response.')
+          setTransfer({
+            mode: 'export',
+            format,
+            loading: false,
+            text: result.text,
+            filename: typeof result.filename === 'string' ? result.filename : '',
+            error: null,
+            copied: false,
+          })
+        } catch (error) {
+          setTransfer({
+            mode: 'export', format, loading: false, text: '', filename: '',
+            error: t('exportFailed', { error: String(error && error.message ? error.message : error) }),
+            copied: false,
+          })
+        }
+      }, [configForm, snapshot.status, t])
+
+      const openImport = useCallback(() => {
+        if (snapshot.status !== 'ready') return
+        setNotice(null)
+        setTransfer({ mode: 'import', text: '', format: 'auto', importMode: 'merge', busy: false, error: null, warnings: [] })
+      }, [snapshot.status])
+
+      const closeTransfer = useCallback(() => setTransfer(null), [])
+
+      const updateTransfer = useCallback(patch => {
+        setTransfer(previous => previous === null ? previous : { ...previous, ...patch, error: null })
+      }, [])
+
+      const chooseImportFile = useCallback(async event => {
+        const target = event && event.target
+        const file = target && target.files && target.files[0]
+        if (file === undefined) return
+        try {
+          const text = await file.text()
+          const fileName = String(file.name || '').toLowerCase()
+          const format = fileName.endsWith('.yaml') || fileName.endsWith('.yml') ? 'yaml'
+            : fileName.endsWith('.json') ? 'json' : 'auto'
+          setTransfer(previous => previous === null || previous.mode !== 'import'
+            ? previous
+            : { ...previous, text: String(text), format, error: null })
+        } catch (error) {
+          setTransfer(previous => previous === null ? previous : {
+            ...previous,
+            error: t('fileReadFailed', { error: String(error && error.message ? error.message : error) }),
+          })
+        }
+      }, [t])
+
+      const copyTransfer = useCallback(async () => {
+        if (transfer === null) return
+        const copied = await copyTextToClipboard(transfer.text)
+        setTransfer(previous => previous === null ? previous : copied
+          ? { ...previous, copied: true, error: null }
+          : { ...previous, error: t('copyConfigFailed') })
+      }, [transfer, t])
+
+      const downloadTransfer = useCallback(() => {
+        if (transfer === null) return
+        const type = transfer.format === 'yaml' ? 'application/yaml;charset=utf-8' : 'application/json;charset=utf-8'
+        const filename = transfer.filename || (transfer.format === 'yaml' ? 'mcp.yaml' : 'mcp.json')
+        if (!downloadTextFile(filename, transfer.text, type)) {
+          setTransfer(previous => previous === null ? previous : {
+            ...previous,
+            error: t('exportFailed', { error: 'download is not available' }),
+          })
+        }
+      }, [transfer, t])
+
+      const submitImport = useCallback(async () => {
+        if (transfer === null || transfer.mode !== 'import' || transfer.busy) return
+        if (transfer.text.trim() === '') {
+          setTransfer(previous => previous === null ? previous : { ...previous, error: t('importEmpty') })
+          return
+        }
+        setTransfer(previous => previous === null ? previous : { ...previous, busy: true, error: null, warnings: [] })
+        try {
+          const result = await configForm.importConfig(transfer.text, transfer.format, transfer.importMode)
+          if (result && result.stale) {
+            setTransfer(previous => previous === null ? previous : { ...previous, busy: false, error: t('actionStale') })
+            return
+          }
+          const warnings = result && Array.isArray(result.warnings)
+            ? result.warnings.filter(item => typeof item === 'string')
+            : []
+          const count = result && typeof result.imported === 'number' ? result.imported : 0
+          setTransfer(null)
+          setEditor(null)
+          setPendingRemove(null)
+          setPendingLogout(null)
+          setNotice({
+            kind: 'success',
+            text: warnings.length === 0
+              ? t('importSuccess', { count })
+              : t('importSuccess', { count }) + ' ' + t('importWarnings', { count: warnings.length }) + ' ' + warnings.join('; '),
+          })
+        } catch (error) {
+          setTransfer(previous => previous === null ? previous : {
+            ...previous,
+            busy: false,
+            error: t('importFailed', { error: String(error && error.message ? error.message : error) }),
+          })
+        }
+      }, [configForm, transfer, t])
 
       const runAction = useCallback(async (kind, name) => {
         if (saving || pendingActions[name]) return
@@ -1088,13 +1338,29 @@ select.mcp-ui-input { width:auto; min-width:150px; }
                 ? h('p', { key: 'count', className: 'mcp-ui-meta' }, t('count', { count: entries.length }))
                 : null,
             ]),
-        h('button', {
-          key: 'add',
-          type: 'button',
-          className: 'mcp-ui-btn mcp-ui-btn-primary',
-          disabled: !writable || saving,
-          onClick: startAdd,
-        }, t('add')),
+        h('div', { key: 'header-actions', className: 'mcp-ui-actions-row' }, [
+          h('button', {
+            key: 'import',
+            type: 'button',
+            className: 'mcp-ui-btn',
+            disabled: snapshot.status !== 'ready' || saving,
+            onClick: openImport,
+          }, t('importConfig')),
+          h('button', {
+            key: 'export',
+            type: 'button',
+            className: 'mcp-ui-btn',
+            disabled: snapshot.status !== 'ready' || saving,
+            onClick: () => void openExport('json'),
+          }, t('exportConfig')),
+          h('button', {
+            key: 'add',
+            type: 'button',
+            className: 'mcp-ui-btn mcp-ui-btn-primary',
+            disabled: !writable || saving,
+            onClick: startAdd,
+          }, t('add')),
+        ]),
       ])
 
       if (snapshot.status === 'loading') {
@@ -1419,11 +1685,115 @@ select.mcp-ui-input { width:auto; min-width:150px; }
         ])
       }
 
+      function transferNode() {
+        if (transfer === null) return null
+        if (transfer.mode === 'export') {
+          const format = transfer.format
+          return h('section', { key: 'transfer', className: 'mcp-ui-editor mcp-ui-transfer', 'aria-labelledby': 'mcp-ui-transfer-title' }, [
+            h('div', { key: 'head', className: 'mcp-ui-editor-head' }, [
+              h('h3', { key: 'title', id: 'mcp-ui-transfer-title', className: 'mcp-ui-editor-title' }, t('transferExportTitle')),
+              h('button', { key: 'close', type: 'button', className: 'mcp-ui-btn', onClick: closeTransfer }, t('close')),
+            ]),
+            h('div', { key: 'format', className: 'mcp-ui-actions-row' }, [
+              h('span', { key: 'label', className: 'mcp-ui-label' }, t('exportFormat')),
+              h('button', {
+                key: 'json', type: 'button',
+                className: 'mcp-ui-btn' + (format === 'json' ? ' mcp-ui-btn-primary' : ''),
+                disabled: transfer.loading, onClick: () => void openExport('json'),
+              }, 'JSON'),
+              h('button', {
+                key: 'yaml', type: 'button',
+                className: 'mcp-ui-btn' + (format === 'yaml' ? ' mcp-ui-btn-primary' : ''),
+                disabled: transfer.loading, onClick: () => void openExport('yaml'),
+              }, 'YAML'),
+            ]),
+            h('p', { key: 'hint', className: 'mcp-ui-hint' }, t('exportHint')),
+            transfer.loading ? h('p', { key: 'loading', className: 'mcp-ui-status' }, t('exportLoading')) : null,
+            transfer.error === null || transfer.error === undefined
+              ? null
+              : h('p', { key: 'error', className: 'mcp-ui-error', role: 'alert' }, transfer.error),
+            transfer.loading ? null : h('textarea', {
+              key: 'text',
+              id: 'mcp-ui-transfer-text',
+              className: 'mcp-ui-input mcp-ui-transfer-text',
+              readOnly: true,
+              value: transfer.text,
+              'aria-label': t('transferExportTitle'),
+            }),
+            transfer.loading ? null : h('div', { key: 'actions', className: 'mcp-ui-actions-row' }, [
+              h('button', {
+                key: 'copy', type: 'button', className: 'mcp-ui-btn', onClick: () => void copyTransfer(),
+              }, t(transfer.copied === true ? 'configCopied' : 'copyConfig')),
+              h('button', {
+                key: 'download', type: 'button', className: 'mcp-ui-btn', onClick: downloadTransfer,
+              }, t('downloadConfig') + ' ' + (format === 'yaml' ? '.yaml' : '.json')),
+            ]),
+          ])
+        }
+
+        const format = transfer.format || 'auto'
+        const mode = transfer.importMode || 'merge'
+        return h('section', { key: 'transfer', className: 'mcp-ui-editor mcp-ui-transfer', 'aria-labelledby': 'mcp-ui-transfer-title' }, [
+          h('div', { key: 'head', className: 'mcp-ui-editor-head' }, [
+            h('h3', { key: 'title', id: 'mcp-ui-transfer-title', className: 'mcp-ui-editor-title' }, t('transferImportTitle')),
+            h('button', { key: 'close', type: 'button', className: 'mcp-ui-btn', disabled: transfer.busy, onClick: closeTransfer }, t('close')),
+          ]),
+          h('p', { key: 'hint', className: 'mcp-ui-hint' }, t('importHint')),
+          h('div', { key: 'options', className: 'mcp-ui-grid' }, [
+            h(Field, { key: 'format', id: 'mcp-ui-import-format', label: t('importFormat') },
+              h('select', {
+                id: 'mcp-ui-import-format', className: 'mcp-ui-input', value: format, disabled: transfer.busy,
+                onChange: event => updateTransfer({ format: event.target.value }),
+              }, [
+                h('option', { key: 'auto', value: 'auto' }, t('importFormatAuto')),
+                h('option', { key: 'json', value: 'json' }, 'JSON'),
+                h('option', { key: 'yaml', value: 'yaml' }, 'YAML'),
+              ])),
+            h(Field, { key: 'mode', id: 'mcp-ui-import-mode', label: t('importMode'), hint: t('importModeHint') },
+              h('select', {
+                id: 'mcp-ui-import-mode', className: 'mcp-ui-input', value: mode, disabled: transfer.busy,
+                onChange: event => updateTransfer({ importMode: event.target.value }),
+              }, [
+                h('option', { key: 'merge', value: 'merge' }, t('importModeMerge')),
+                h('option', { key: 'replace', value: 'replace' }, t('importModeReplace')),
+              ])),
+          ]),
+          h('label', { key: 'file', className: 'mcp-ui-btn mcp-ui-transfer-file' }, [
+            t('importFile'),
+            h('input', {
+              key: 'file-input', type: 'file', accept: '.json,.yaml,.yml,application/json,text/yaml,application/yaml',
+              disabled: transfer.busy, onChange: event => void chooseImportFile(event), style: { display: 'none' },
+            }),
+          ]),
+          h('textarea', {
+            key: 'text',
+            id: 'mcp-ui-transfer-text',
+            className: 'mcp-ui-input mcp-ui-transfer-text',
+            value: transfer.text,
+            placeholder: t('importPlaceholder'),
+            disabled: transfer.busy,
+            spellCheck: false,
+            onChange: event => updateTransfer({ text: event.target.value }),
+          }),
+          transfer.error === null || transfer.error === undefined
+            ? null
+            : h('p', { key: 'error', className: 'mcp-ui-error', role: 'alert' }, transfer.error),
+          h('div', { key: 'actions', className: 'mcp-ui-actions-row' }, [
+            h('button', {
+              key: 'import', type: 'button', className: 'mcp-ui-btn mcp-ui-btn-primary',
+              disabled: transfer.busy, onClick: () => void submitImport(),
+            }, transfer.busy ? t('importBusy') : t('importSubmit')),
+            h('button', { key: 'close', type: 'button', className: 'mcp-ui-btn', disabled: transfer.busy, onClick: closeTransfer }, t('close')),
+          ]),
+        ])
+      }
+
       return h('div', { className: 'mcp-ui-root' }, [
         h('style', { key: 'style' }, CSS),
         header,
         noticeNode,
         readOnlyNotice,
+        transferNode(),
         editorNode(),
         list,
       ])

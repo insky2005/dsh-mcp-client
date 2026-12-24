@@ -10,6 +10,10 @@
 
 - 插件页的 MCP Connector 配置页加入可视化 MCP server 管理：列表、添加、编辑、删除；支持 stdio / Streamable HTTP 字段、OAuth 开关、超时和自动重连设置。
 
+### 修复
+
+- 管理界面改用需登录的同源管理 API（`/dsh-mcp-client/admin/servers`）与 `configEditor.editRow` 读写 `config.servers`，避免 `configForms` 仅发布 volatile 字段时显示 `unavailable`；保存后沿 Loader 正常路径重载连接。
+
 ## 0.9.0 — 2026-12-24
 
 ### 新增

@@ -68,7 +68,7 @@ v0.8 仍**不支持**：`toolLoading: on-demand`、整个 server 的 `enabled` �
 - 配置 HTTP OAuth、三类超时和 `reconnect` 四项设置
 - 用 `${credential:NAME}` 引用 DSH credentials，不在状态或错误文本中暴露解析后的值
 
-界面写入的就是 profile patch 里的 `config.servers`，保存通过 `ctx.configForms` 的配置修订与 Host 校验完成；Host 拒绝修改时界面会提示保存失败。配置保存后插件会重新加载连接。这里不提供连接状态或授权操作，请继续使用 `/mcp-connector status`、`/mcp-connector reconnect` 和 `/mcp-connector auth`。
+界面写入的就是 profile patch 里的 `config.servers`。浏览器通过需要登录的同源管理 API `/dsh-mcp-client/admin/servers` 读取和提交；保存调用 `configEditor.editRow`，经 Loader 的正常配置重载路径校验并重建连接。请求还会校验 Origin、自定义请求头和当前配置 revision，避免跨站写入与过期覆盖；Host 拒绝修改时界面会提示保存失败。这里不提供连接状态或授权操作，请继续使用 `/mcp-connector status`、`/mcp-connector reconnect` 和 `/mcp-connector auth`。
 
 ## 自动重连（v0.7 起）
 
@@ -451,6 +451,6 @@ npm pack --dry-run   # tarball 目标目录由 .npmrc 指定为 dist/
 npm pack             # 输出 dist/insky2005-dsh-mcp-client-0.10.0.tgz
 ```
 
-源码在 `src/`：`index.ts`（插件入口）、`config.ts`（配置 schema）、`connection.ts`（官方 SDK 连接、重连 supervisor 与 tool/resource/prompt/elicitation 请求）、`templates.ts`（凭据模板解析/脱敏）、`oauth.ts`（OAuth callback 路由、凭据记录、刷新与授权流程）、`naming.ts`（公开工具名）、`tools.ts`（tools 桥接与事务性注册）、`prompts.ts`（`/mcp-connector prompt` 与 prompt 渲染）、`elicitation.ts`（elicitation schema → userQuestions 映射）、`status.ts`（`/mcp-connector status`）、`url-open.ts`（host 默认浏览器打开）、`url-consent.ts`（一次性 URL consent 路由）。测试使用官方 SDK 写的假 MCP server（`test/fake-server.ts`）：`modern` 只接受 2026 协议，`legacy` 走旧协议；它同时提供 text、blob、template、会失败的 resource，text、多角色、非文本内容的 prompts，以及 form / URL elicitation 与 MRTR 工具；HTTP 由 `createMcpHandler` / `legacyStatelessFallback` 提供。`test/oauth-server.ts` 是测试用的 OAuth authorization server + 受保护 MCP 代理；`test/legacy-task-server.ts` 提供 legacy Tasks 流程。
+源码在 `src/`：`index.ts`（插件入口）、`config.ts`（配置 schema）、`connection.ts`（官方 SDK 连接、重连 supervisor 与 tool/resource/prompt/elicitation 请求）、`templates.ts`（凭据模板解析/脱敏）、`oauth.ts`（OAuth callback 路由、凭据记录、刷新与授权流程）、`naming.ts`（公开工具名）、`tools.ts`（tools 桥接与事务性注册）、`prompts.ts`（`/mcp-connector prompt` 与 prompt 渲染）、`elicitation.ts`（elicitation schema → userQuestions 映射）、`status.ts`（`/mcp-connector status`）、`connector-command.ts`（统一命令入口）、`server-admin.ts`（管理 API）、`url-open.ts`（host 默认浏览器打开）、`url-consent.ts`（一次性 URL consent 路由）。测试使用官方 SDK 写的假 MCP server（`test/fake-server.ts`）：`modern` 只接受 2026 协议，`legacy` 走旧协议；它同时提供 text、blob、template、会失败的 resource，text、多角色、非文本内容的 prompts，以及 form / URL elicitation 与 MRTR 工具；HTTP 由 `createMcpHandler` / `legacyStatelessFallback` 提供。`test/oauth-server.ts` 是测试用的 OAuth authorization server + 受保护 MCP 代理；`test/legacy-task-server.ts` 提供 legacy Tasks 流程。
 
 发布前先完成本地目录和 tarball 验证。`npm pack` 生成的 tarball 位于 `dist/`；`npm pack --dry-run` 应包含 `lib/`、`cordis.patch.yml`、`locale/*.json`、`icon.svg`、`README.md` 和 `CHANGELOG.md`。发布命令为 `npm publish --access public`；v0.10.0 尚未自动发布。

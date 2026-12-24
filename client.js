@@ -6,8 +6,8 @@ window.__ModuleLoader__.load({
     const { useCallback, useEffect, useState } = React
 
     const NS = 'mcpConnectorSettings'
-    const ENTRY_ID = 'insky2005-dsh-mcp-client'
     const ROW_KEY = '@insky2005/dsh-mcp-client#insky2005-dsh-mcp-client'
+    const SERVER_ADMIN_PATH = '/dsh-mcp-client/admin/servers'
     const NAME_RE = /^[A-Za-z0-9_-]{1,32}$/
     const TEMPLATE_RE = /\$\{credential:[A-Za-z_][A-Za-z0-9_]*\}/
 
@@ -31,7 +31,7 @@ window.__ModuleLoader__.load({
       emptyTitle: '还没有配置 MCP 服务器。',
       emptyHint: '添加一台服务器，选择 stdio 或 Streamable HTTP 连接。',
       loading: '正在读取插件配置…',
-      unavailable: '当前无法读取此插件的配置。',
+      unavailable: '无法读取 MCP 服务器配置。请刷新页面，或确认插件已启用。',
       readOnly: '当前配置为只读，不能保存更改。',
       edit: '编辑',
       remove: '移除',
@@ -98,7 +98,7 @@ window.__ModuleLoader__.load({
       emptyTitle: 'No MCP servers configured.',
       emptyHint: 'Add one and choose a stdio or Streamable HTTP connection.',
       loading: 'Reading plugin configuration…',
-      unavailable: 'This plugin configuration is currently unavailable.',
+      unavailable: 'Could not load the MCP server configuration. Reload the page or check that the plugin is enabled.',
       readOnly: 'This configuration is read-only. Changes cannot be saved.',
       edit: 'Edit',
       remove: 'Remove',
@@ -472,6 +472,116 @@ select.mcp-ui-input { width:auto; min-width:150px; }
       return h(Field, { id, label, hint, error, wide: textarea === true }, input)
     }
 
+    function createRemoteConfigForm() {
+      let snapshot = {
+        status: 'loading', writable: true, revision: undefined,
+        user: undefined, value: undefined, base: undefined, error: undefined,
+      }
+      const listeners = new Set()
+      let disposed = false
+      const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+      const notify = () => { for (const listener of [...listeners]) listener() }
+      const setSnapshot = next => { snapshot = next; notify() }
+
+      async function fetchOnce() {
+        const response = await fetch(SERVER_ADMIN_PATH, {
+          method: 'GET',
+          credentials: 'same-origin',
+          headers: { Accept: 'application/json' },
+        })
+        let data
+        try { data = await response.json() } catch { data = undefined }
+        if (!response.ok) {
+          throw new Error(isRecord(data) && typeof data.error === 'string' ? data.error : `HTTP ${response.status}`)
+        }
+        if (!isRecord(data) || typeof data.revision !== 'string' || !isRecord(data.servers)) {
+          throw new Error('The server list response is invalid.')
+        }
+        snapshot = {
+          status: 'ready', writable: true, revision: data.revision,
+          user: { servers: data.servers }, value: { servers: data.servers }, base: undefined, error: undefined,
+        }
+        notify()
+      }
+
+      async function load(attempts = 5) {
+        if (disposed) return
+        if (snapshot.status !== 'ready') setSnapshot({ ...snapshot, status: 'loading' })
+        let lastError
+        for (let index = 0; index < attempts; index += 1) {
+          try {
+            await fetchOnce()
+            return
+          } catch (error) {
+            lastError = error
+            if (index + 1 < attempts) await sleep(100 * (index + 1))
+          }
+        }
+        if (snapshot.status !== 'ready') {
+          setSnapshot({
+            ...snapshot, status: 'unavailable', writable: false,
+            error: String(lastError && lastError.message ? lastError.message : lastError),
+          })
+        }
+      }
+
+      async function waitForNewRevision(previousRevision) {
+        for (let index = 0; index < 20; index += 1) {
+          await load(1)
+          if (snapshot.status === 'ready' && snapshot.revision !== previousRevision) return true
+          await sleep(100)
+        }
+        return false
+      }
+
+      async function mutate(ops, expectedRevision) {
+        const operation = ops && ops.length === 1 ? ops[0] : undefined
+        if (operation === undefined || operation.op !== 'set' || !Array.isArray(operation.path)
+          || operation.path.length !== 1 || operation.path[0] !== 'servers') {
+          throw new Error('Unsupported server configuration change.')
+        }
+        let response
+        try {
+          response = await fetch(SERVER_ADMIN_PATH, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', 'X-Dsh-Mcp-Client-Admin': '1' },
+            body: JSON.stringify({ revision: expectedRevision, servers: operation.value }),
+          })
+        } catch (error) {
+          // The old route can disappear while the plugin reloads after a
+          // successful write. Reload once to see whether the change landed.
+          await load(2)
+          if (snapshot.status === 'ready' && isRecord(snapshot.user) && isRecord(snapshot.user.servers)
+            && JSON.stringify(snapshot.user.servers) === JSON.stringify(operation.value)) return true
+          throw error
+        }
+        let data
+        try { data = await response.json() } catch { data = undefined }
+        if (response.status === 409) {
+          await load(2)
+          return false
+        }
+        if (!response.ok) {
+          throw new Error(isRecord(data) && typeof data.error === 'string' ? data.error : `HTTP ${response.status}`)
+        }
+        await waitForNewRevision(expectedRevision)
+        return true
+      }
+
+      void load()
+      return {
+        getSnapshot: () => snapshot,
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => { listeners.delete(listener) }
+        },
+        mutate,
+        refresh: () => load(1),
+        dispose() { disposed = true; listeners.clear() },
+      }
+    }
+
     function ServerManager(props) {
       const t = useCallback((key, params) => translate(props.t, key, params), [props.t])
       const configForm = props.configForm
@@ -603,6 +713,7 @@ select.mcp-ui-input { width:auto; min-width:150px; }
           h('style', { key: 'style' }, CSS),
           header,
           h('p', { className: 'mcp-ui-status', key: 'unavailable' }, t('unavailable')),
+          snapshot.error === undefined ? null : h('p', { className: 'mcp-ui-hint', key: 'unavailable-detail' }, snapshot.error),
         ])
       }
 
@@ -760,10 +871,11 @@ select.mcp-ui-input { width:auto; min-width:150px; }
     }
 
     return {
-      inject: ['slots', 'locale', 'configForms'],
+      inject: ['slots', 'locale'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, { zh, en }))
-        const configForm = ctx.configForms.get(ENTRY_ID)
+        const configForm = createRemoteConfigForm()
+        ctx.effect(() => () => configForm.dispose())
         function McpConnectorSettingsPage(props) {
           return h(ServerManager, { ...props, configForm })
         }

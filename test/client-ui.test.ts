@@ -1,7 +1,7 @@
 /**
  * Renders the Client slot factory with the real React runtime and exercises the
  * server-management form without a browser shell. The slot owner supplies
- * `view: page`; our Client half supplies the config form from `configForms`.
+ * `view: page`; the Client half reads and writes the authenticated admin API.
  */
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -40,43 +40,40 @@ function loadClientFactory(): LoadedClient['factory'] {
 interface Harness {
   component: (props: { view: 'summary' | 'page' }) => React.ReactElement
   renderer: ReactTestRenderer
-  calls: Array<{ ops: Array<{ op: string; path: string[]; value: unknown }>; revision: number | undefined }>
+  calls: Array<{ ops: Array<{ op: string; path: string[]; value: unknown }>; revision: string }>
   getServers(): Record<string, unknown>
+  restoreFetch(): void
 }
 
 const factory = loadClientFactory()
 
-function createHarness(initialServers: Record<string, unknown> = {
+async function createHarness(initialServers: Record<string, unknown> = {
   demo: { transport: 'stdio', command: 'node', args: ['server.js'] },
-}): Harness {
+}): Promise<Harness> {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
-  let snapshot = {
-    status: 'ready' as const,
-    writable: true,
-    revision: 1 as number | undefined,
-    user: { servers: initialServers },
-    value: { servers: initialServers },
-    base: undefined,
-  }
-  const listeners = new Set<() => void>()
+  let servers = structuredClone(initialServers)
+  let revision = 'rev-1'
+  let sequence = 1
   const calls: Harness['calls'] = []
-  const form = {
-    getSnapshot: () => snapshot,
-    subscribe(listener: () => void) {
-      listeners.add(listener)
-      return () => { listeners.delete(listener) }
-    },
-    async mutate(ops: Harness['calls'][number]['ops'], revision?: number) {
-      calls.push({ ops, revision })
-      snapshot = {
-        ...snapshot,
-        revision: (revision ?? snapshot.revision ?? 0) + 1,
-        user: { servers: structuredClone(ops[0]!.value) },
-      }
-      for (const listener of [...listeners]) listener()
-      return true
-    },
-  }
+  const previousFetch = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    expect(String(input)).toBe('/dsh-mcp-client/admin/servers')
+    const response = init?.method === 'POST'
+      ? (() => {
+          const body = JSON.parse(String(init.body)) as { revision: string; servers: Record<string, unknown> }
+          calls.push({ ops: [{ op: 'set', path: ['servers'], value: body.servers }], revision: body.revision })
+          if (body.revision !== revision) {
+            return new Response(JSON.stringify({ ok: false, error: 'stale revision' }), { status: 409 })
+          }
+          servers = structuredClone(body.servers)
+          sequence += 1
+          revision = `rev-${sequence}`
+          return new Response(JSON.stringify({ ok: true }), { status: 200 })
+        })()
+      : new Response(JSON.stringify({ revision, servers }), { status: 200 })
+    return response
+  }) as typeof fetch
+
   let component: Harness['component'] | undefined
   const plugin = factory(name => {
     if (name === 'react') return React
@@ -85,7 +82,6 @@ function createHarness(initialServers: Record<string, unknown> = {
   plugin.apply({
     effect(fn: () => unknown) { return fn() },
     locale: { register: () => () => {} },
-    configForms: { get: (id: string) => { expect(id).toBe('insky2005-dsh-mcp-client'); return form } },
     slots: {
       inject: (_name: string, fn: () => unknown) => fn(),
       register: (_options: unknown, value: Harness['component']) => { component = value; return () => {} },
@@ -96,12 +92,19 @@ function createHarness(initialServers: Record<string, unknown> = {
   TestRenderer.act(() => {
     renderer = TestRenderer.create(React.createElement(component, { view: 'summary' }))
   })
+  // Wait for the initial GET that populates the remote config store.
+  await TestRenderer.act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
   return {
     component,
     renderer: renderer!,
     calls,
-    getServers: () => structuredClone(snapshot.user.servers),
+    getServers: () => structuredClone(servers),
+    restoreFetch: () => { globalThis.fetch = previousFetch },
   }
+}
+
+async function flush(): Promise<void> {
+  await TestRenderer.act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
 }
 
 function text(renderer: ReactTestRenderer): string {
@@ -125,7 +128,7 @@ async function clickNamed(renderer: ReactTestRenderer, label: string): Promise<v
 
 describe('MCP server management client page', () => {
   it('renders the summary and server list, then adds, validates, saves, and deletes a server', async () => {
-    const h = createHarness()
+    const h = await createHarness()
     try {
       expect(text(h.renderer)).toContain('Add, edit, or remove MCP servers.')
       await TestRenderer.act(async () => { h.renderer.update(React.createElement(h.component, { view: 'page' })) })
@@ -147,8 +150,9 @@ describe('MCP server management client page', () => {
         control(h.renderer, 'mcp-ui-env').props.onChange({ target: { value: 'TOKEN=${credential:TOKEN}\nMODE=test' } })
       })
       await clickNamed(h.renderer, 'Save changes')
+      await flush()
       expect(h.calls).toHaveLength(1)
-      expect(h.calls[0]!.revision).toBe(1)
+      expect(h.calls[0]!.revision).toBe('rev-1')
       const saved = h.getServers() as Record<string, {
         args: string[]
         env: Record<string, string>
@@ -169,15 +173,17 @@ describe('MCP server management client page', () => {
         node.type === 'div' && node.props.className === 'mcp-ui-confirm')
       const confirmButton = confirm.findAllByType('button').find(button => JSON.stringify(button.children).includes('Remove'))
       await TestRenderer.act(async () => { confirmButton!.props.onClick() })
+      await flush()
       expect(h.calls).toHaveLength(2)
       expect(h.getServers().demo).toBeUndefined()
     } finally {
       await TestRenderer.act(async () => { h.renderer.unmount() })
+      h.restoreFetch()
     }
   }, 30_000)
 
   it('validates HTTP URLs and rejects OAuth combined with an Authorization header', async () => {
-    const h = createHarness({
+    const h = await createHarness({
       api: { transport: 'streamable-http', url: 'https://example.test/mcp', headers: {} },
     })
     try {
@@ -196,6 +202,7 @@ describe('MCP server management client page', () => {
         control(h.renderer, 'mcp-ui-oauth-scope').props.onChange({ target: { value: 'mcp:read' } })
       })
       await clickNamed(h.renderer, 'Save changes')
+      await flush()
       expect(h.calls).toHaveLength(1)
       const api = (h.getServers() as Record<string, { oauth?: { scope: string }; headers: Record<string, string> }>).api!
       expect(api.headers).toEqual({ 'X-Test': 'yes' })
@@ -207,10 +214,12 @@ describe('MCP server management client page', () => {
         control(h.renderer, 'mcp-ui-url').props.onChange({ target: { value: 'not a url' } })
       })
       await clickNamed(h.renderer, 'Save changes')
+      await flush()
       expect(h.calls).toHaveLength(1)
       expect(text(h.renderer)).toContain('Enter a valid http(s) URL or a ${credential:NAME} template.')
     } finally {
       await TestRenderer.act(async () => { h.renderer.unmount() })
+      h.restoreFetch()
     }
   }, 30_000)
 })

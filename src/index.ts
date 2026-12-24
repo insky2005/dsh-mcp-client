@@ -35,6 +35,7 @@ import { buildToolDefinitions, registerToolDefinitions } from './tools.js'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { credentialRefsIn, templatedFields, type CredentialResolver } from './templates.js'
 import { McpOAuth, OAuthCallbackBroker, type OAuthCredentialStore } from './oauth.js'
+import { createServerAdminApi, type ServerAdminConfigEditor, type ServerAdminWebServer } from './server-admin.js'
 import { createConnectorCommand, type ConnectorSubcommand } from './connector-command.js'
 
 export { Config }
@@ -287,6 +288,25 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
       ctx.logger.warn(`mcp-client: could not register the URL consent route: ${describeError(error)}`)
     }
   }
+  // The visual server manager uses an authenticated same-origin JSON route
+  // backed by configEditor. Servers are ordinary (non-volatile) config, so a
+  // save must go through the normal Loader reconciliation and rebuild paths.
+  const configEditor = ctx.get('configEditor') as ServerAdminConfigEditor | undefined
+  if (webServer !== undefined && configEditor !== undefined) {
+    try {
+      const serverAdmin = createServerAdminApi({
+        webServer: webServer as unknown as ServerAdminWebServer,
+        configEditor,
+        packageName: '@insky2005/dsh-mcp-client',
+        getServers: () => config.servers as unknown as Record<string, unknown>,
+        onWarning: message => ctx.logger.warn(message),
+      })
+      cleanups.push(() => serverAdmin.dispose())
+    } catch (error) {
+      ctx.logger.warn(`mcp-client: could not register the server management API: ${describeError(error)}`)
+    }
+  }
+
   let oauthCallbackBroker: OAuthCallbackBroker | undefined
   const needsOAuthCallback = Object.values(config.servers).some(server =>
     server.transport === 'streamable-http' && server.oauth !== undefined)

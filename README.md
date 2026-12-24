@@ -1,6 +1,6 @@
 # @insky2005/dsh-mcp-client
 
-独立的 DSH MCP client 插件。它通过官方 `@modelcontextprotocol/client` SDK 连接外部 MCP 服务器，把 MCP tools、resources 和 prompts 接入 DSH，并支持 elicitation、list 变更订阅、MCP Tasks、自动重连、凭据模板和 Streamable HTTP OAuth。
+DSH 的 MCP 连接器插件。它通过官方 `@modelcontextprotocol/client` SDK 连接外部 MCP 服务器，把 MCP tools、resources 和 prompts 接入 DSH，并支持 elicitation、list 变更订阅、MCP Tasks、自动重连、凭据模板和 Streamable HTTP OAuth。
 
 支持 `stdio` 与 `streamable-http`，协议覆盖 MCP `2025-11-25` 和 `2026-07-28`。
 

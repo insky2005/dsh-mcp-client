@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "独立 MCP 客户端",
-    "description": "通过 stdio 或 Streamable HTTP 连接外部 MCP 服务器，把其工具以 mcp__<server>__<tool> 的名字提供给模型，并通过共享的 list_mcp_resources、list_mcp_resource_templates 和 read_mcp_resource 工具提供 resources，用 /mcp-prompt 把服务器 prompt 加入对话，并通过 DSH 的用户提问处理 form-mode 和 URL-mode MCP elicitation。在 config.servers 中填写服务器配置；输入 /mcp-status 查看连接状态和工具数量。v0.6.2 支持 tools、resources、prompts、form/URL elicitation、list-changed 订阅、2026-07-28 Tasks 扩展和 2025-11-25 legacy Tasks。taskId 存入 DSH 持久存储，重启后恢复未结束的任务；用 /mcp-tasks 查看持久 task 状态和结果。还支持 2025 tasks/list（/mcp-task-list）。服务器支持时还会使用 task 状态通知。若 serverName 已被内置 MCP manager 使用，该服务器会被跳过并显示冲突提示。本版本不支持 OAuth、自动重连、按 URI 的 resource 订阅或把 task 映射为 DSH job。"
+    "title": "MCP 连接器",
+    "description": "通过 stdio 或 Streamable HTTP 连接外部 MCP 服务器，把工具以 mcp__<server>__<tool> 提供给模型，并通过 DSH 的 mcpResources 服务提供 resources、用 /mcp-prompt 加载 prompts。支持 form 和 URL elicitation、list-changed 订阅、2026-07-28 Tasks 与 2025-11-25 legacy Tasks、初次失败及凭据更新后的自动重连、凭据模板，以及 Streamable HTTP OAuth（/mcp-auth、/mcp-reconnect）。在 config.servers 中填写服务器配置，运行 /mcp-status 查看连接状态和工具数；/mcp-tasks 查看持久 task 的状态与结果，/mcp-task-list 查询 legacy task。若 serverName 已被内置 MCP manager 使用，该服务器会被跳过并显示冲突提示。不支持按需加载工具、按 server 的 enabled 开关、按 URI 的 resource 订阅，也不把 MCP task 映射为 DSH job。"
   }
 }

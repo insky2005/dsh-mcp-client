@@ -35,6 +35,13 @@ export interface ServerAdminRuntime {
     status: ServerState;
     tools: readonly ServerAdminTool[];
 }
+/** Resource listing returned by the management page's on-demand listResources action. */
+export interface ServerAdminResourceList {
+    /** MCP `resources/list` entries: uri, name, optional title, description, mimeType, size. */
+    resources: readonly unknown[];
+    /** MCP `resources/templates/list` entries: uriTemplate, name, optional title, description, mimeType. */
+    resourceTemplates: readonly unknown[];
+}
 /** Minimal face of `ctx.get('configEditor')` needed here. */
 export interface ServerAdminConfigEditor {
     configuration(): readonly AdminConfigView[];
@@ -64,6 +71,8 @@ export interface ServerAdminOptions {
     authorize(serverName: string): Promise<'authorized' | 'pending'>;
     /** Clear the saved OAuth grant and return the server to its passive authorizing state. */
     clearOAuth(serverName: string): Promise<void>;
+    /** List the resources and resource templates advertised by one live server. */
+    listResources(serverName: string): Promise<ServerAdminResourceList>;
     /** Optional warning logger for failed writes. */
     onWarning?(message: string): void;
 }

@@ -375,6 +375,19 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
           }
           await connection.clearOAuthCredentials()
         },
+        listResources: async (serverName) => {
+          const connection = records.get(serverName)?.connection
+          if (connection === undefined) {
+            throw new Error(`MCP server ${JSON.stringify(serverName)} is not configured or has no live connection.`)
+          }
+          if (connection.status.state !== 'connected') {
+            throw new Error(`MCP server ${JSON.stringify(serverName)} is not connected (${connection.status.state}).`)
+          }
+          const signal = new AbortController().signal
+          const resources = await connection.listResources(signal)
+          const resourceTemplates = await connection.listResourceTemplates(signal)
+          return { resources, resourceTemplates }
+        },
         onWarning: message => ctx.logger.warn(message),
       })
       cleanups.push(() => serverAdmin.dispose())

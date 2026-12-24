@@ -28,7 +28,7 @@
  * through tasks/update (using the same DSH question flow), and the final tool
  * result is unwrapped for the tool bridge.
  */
-import { type AuthProvider, type ClientOptions, type ElicitRequest, type ElicitResult, type GetPromptResult, type ListPromptsResult, type Tool, type Transport } from '@modelcontextprotocol/client';
+import { type AuthProvider, type ClientOptions, type ElicitRequest, type ElicitResult, type GetPromptResult, type ListPromptsResult, type ListResourcesResult, type ListResourceTemplatesResult, type Tool, type Transport } from '@modelcontextprotocol/client';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { McpResourceProvider } from '@deepseek-ai/dsh-mcp-resources';
 import { type ServerConfig } from './config.js';
@@ -287,6 +287,10 @@ export declare class McpConnection {
      * is passed through unchanged.
      */
     private requestResource;
+    /** List every resource advertised by the server (the SDK aggregates pages). */
+    listResources(signal: AbortSignal, agent?: Agent): Promise<ListResourcesResult['resources']>;
+    /** List every resource template advertised by the server (the SDK aggregates pages). */
+    listResourceTemplates(signal: AbortSignal, agent?: Agent): Promise<ListResourceTemplatesResult['resourceTemplates']>;
     /** List every prompt advertised by the server (the SDK aggregates pages). */
     listPrompts(signal: AbortSignal, agent?: Agent): Promise<ListPromptsResult['prompts']>;
     /** Fetch one prompt, forwarding string arguments unchanged. */

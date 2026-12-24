@@ -53,6 +53,14 @@ export interface ServerAdminRuntime {
   tools: readonly ServerAdminTool[]
 }
 
+/** Resource listing returned by the management page's on-demand listResources action. */
+export interface ServerAdminResourceList {
+  /** MCP `resources/list` entries: uri, name, optional title, description, mimeType, size. */
+  resources: readonly unknown[]
+  /** MCP `resources/templates/list` entries: uriTemplate, name, optional title, description, mimeType. */
+  resourceTemplates: readonly unknown[]
+}
+
 /** Minimal face of `ctx.get('configEditor')` needed here. */
 export interface ServerAdminConfigEditor {
   configuration(): readonly AdminConfigView[]
@@ -88,6 +96,8 @@ export interface ServerAdminOptions {
   authorize(serverName: string): Promise<'authorized' | 'pending'>
   /** Clear the saved OAuth grant and return the server to its passive authorizing state. */
   clearOAuth(serverName: string): Promise<void>
+  /** List the resources and resource templates advertised by one live server. */
+  listResources(serverName: string): Promise<ServerAdminResourceList>
   /** Optional warning logger for failed writes. */
   onWarning?(message: string): void
 }
@@ -336,12 +346,12 @@ export class ServerAdminApi {
   private async handleAction(res: ServerResponse, body: Record<string, unknown>): Promise<void> {
     const action = body.action
     const serverName = body.serverName
-    if ((action !== 'reconnect' && action !== 'authorize' && action !== 'logout')
+    if ((action !== 'reconnect' && action !== 'authorize' && action !== 'logout' && action !== 'listResources')
       || typeof serverName !== 'string' || serverName === ''
       || body.servers !== undefined) {
       sendJson(res, 400, {
         ok: false,
-        error: 'Expected { revision, action: "reconnect" | "authorize" | "logout", serverName }.',
+        error: 'Expected { revision, action: "reconnect" | "authorize" | "logout" | "listResources", serverName }.',
       })
       return
     }
@@ -367,9 +377,18 @@ export class ServerAdminApi {
       } else if (action === 'authorize') {
         const outcome = await this.options.authorize(serverName)
         sendJson(res, 200, { ok: true, action, serverName, outcome })
-      } else {
+      } else if (action === 'logout') {
         await this.options.clearOAuth(serverName)
         sendJson(res, 200, { ok: true, action, serverName, outcome: 'cleared' })
+      } else {
+        const listed = await this.options.listResources(serverName)
+        sendJson(res, 200, {
+          ok: true,
+          action,
+          serverName,
+          resources: listed.resources,
+          resourceTemplates: listed.resourceTemplates,
+        })
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)

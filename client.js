@@ -105,6 +105,19 @@ window.__ModuleLoader__.load({
       downloadConfig: '下载',
       close: '关闭',
       fileReadFailed: '读取文件失败：{error}',
+      viewResources: '查看 resources',
+      hideResources: '收起 resources',
+      resourcesTitle: 'Resources',
+      resourceTemplatesTitle: 'Resource templates',
+      resourcesCount: '{count} 条',
+      resourcesLoading: '正在读取 resources…',
+      resourcesRefresh: '刷新',
+      resourcesError: '读取 resources 失败：{error}',
+      resourcesEmpty: '这个 server 没有提供 resources 或 resource templates。',
+      resourcesNoResources: '没有固定 URI 的 resources。',
+      resourcesNoTemplates: '没有 resource templates。',
+      resourcesHint: 'Resources 是可以通过 URI 读取的只读上下文数据；Resource templates 是带参数的 URI 模板。',
+      resourcesPanelTitle: 'Resources 和 resource templates',
       nextRetry: '下次重试：{time}',
       reconnectButton: '重连',
       reconnectingButton: '重连中…',
@@ -259,6 +272,19 @@ window.__ModuleLoader__.load({
       downloadConfig: 'Download',
       close: 'Close',
       fileReadFailed: 'Could not read the file: {error}',
+      viewResources: 'View resources',
+      hideResources: 'Hide resources',
+      resourcesTitle: 'Resources',
+      resourceTemplatesTitle: 'Resource templates',
+      resourcesCount: '{count} item(s)',
+      resourcesLoading: 'Loading resources…',
+      resourcesRefresh: 'Refresh',
+      resourcesError: 'Could not load resources: {error}',
+      resourcesEmpty: 'This server exposes no resources or resource templates.',
+      resourcesNoResources: 'No fixed-URI resources.',
+      resourcesNoTemplates: 'No resource templates.',
+      resourcesHint: 'Resources are read-only context data addressed by URI; resource templates are URI patterns with parameters.',
+      resourcesPanelTitle: 'Resources and resource templates',
       nextRetry: 'Next retry: {time}',
       reconnectButton: 'Reconnect',
       reconnectingButton: 'Reconnecting…',
@@ -676,6 +702,12 @@ window.__ModuleLoader__.load({
 .mcp-ui-tool-schema { margin:0; padding:8px; border:.5px solid var(--dsw-alias-border-l2); border-radius:6px; background:var(--dsw-alias-bg-layer-1); font-family:var(--ds-font-family-code, var(--dsw-font-mono, ui-monospace, Menlo, monospace)); font-size:11px; line-height:16px; overflow:auto; max-height:320px; white-space:pre; }
 .mcp-ui-server-toggle { white-space:nowrap; }
 .mcp-ui-tool-empty { margin:0; color:var(--dsw-alias-label-tertiary); font-size:12px; }
+.mcp-ui-resource-section { display:flex; flex-direction:column; gap:4px; }
+.mcp-ui-resource-list { display:flex; flex-direction:column; gap:6px; }
+.mcp-ui-resource-item { display:flex; flex-direction:column; gap:2px; min-width:0; }
+.mcp-ui-resource-item + .mcp-ui-resource-item { border-top:.5px solid var(--dsw-alias-border-l2); padding-top:6px; }
+.mcp-ui-resource-head { display:flex; align-items:flex-start; gap:6px; flex-wrap:wrap; min-width:0; }
+.mcp-ui-resource-name { margin:0; color:var(--dsw-alias-label-secondary); font-size:11.5px; line-height:17px; }
 .mcp-ui-confirm { border-top:.5px solid var(--dsw-alias-border-l2); margin-top:4px; padding-top:8px; display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:12.5px; }
 .mcp-ui-confirm > span:first-child { flex:1 1 220px; }
 .mcp-ui-empty { border:.5px dashed var(--dsw-alias-border-l3); border-radius:10px; padding:28px 16px; color:var(--dsw-alias-label-secondary); display:flex; flex-direction:column; align-items:center; gap:6px; text-align:center; }
@@ -944,6 +976,7 @@ select.mcp-ui-input { width:auto; min-width:150px; }
       const [openToolDetails, setOpenToolDetails] = useState({})
       const [copiedTool, setCopiedTool] = useState(null)
       const [transfer, setTransfer] = useState(null)
+      const [resourceViews, setResourceViews] = useState({})
       const [pendingActions, setPendingActions] = useState({})
 
       useEffect(() => {
@@ -1242,6 +1275,59 @@ select.mcp-ui-input { width:auto; min-width:150px; }
         }
       }, [configForm, transfer, t])
 
+      const loadResources = useCallback(async name => {
+        setResourceViews(previous => ({
+          ...previous,
+          [name]: { ...(previous[name] || {}), loading: true, error: null },
+        }))
+        try {
+          const result = await configForm.act('listResources', name)
+          if (result && result.stale) {
+            setResourceViews(previous => ({
+              ...previous,
+              [name]: { ...(previous[name] || {}), loading: false, error: t('actionStale') },
+            }))
+            return
+          }
+          const resources = result && Array.isArray(result.resources)
+            ? result.resources.filter(item => isRecord(item) && typeof item.uri === 'string')
+            : []
+          const resourceTemplates = result && Array.isArray(result.resourceTemplates)
+            ? result.resourceTemplates.filter(item => isRecord(item) && typeof item.uriTemplate === 'string')
+            : []
+          setResourceViews(previous => ({
+            ...previous,
+            [name]: {
+              ...(previous[name] || {}),
+              loading: false,
+              loaded: true,
+              error: null,
+              resources,
+              resourceTemplates,
+            },
+          }))
+        } catch (error) {
+          setResourceViews(previous => ({
+            ...previous,
+            [name]: {
+              ...(previous[name] || {}),
+              loading: false,
+              error: t('resourcesError', { error: String(error && error.message ? error.message : error) }),
+            },
+          }))
+        }
+      }, [configForm, t])
+
+      const toggleResources = useCallback(name => {
+        const current = resourceViews[name]
+        const nextOpen = !(current && current.open)
+        setResourceViews(previous => ({
+          ...previous,
+          [name]: { ...(previous[name] || {}), open: nextOpen },
+        }))
+        if (nextOpen && (!current || current.loaded !== true)) void loadResources(name)
+      }, [loadResources, resourceViews])
+
       const runAction = useCallback(async (kind, name) => {
         if (saving || pendingActions[name]) return
         setPendingActions(previous => ({ ...previous, [name]: kind }))
@@ -1318,6 +1404,23 @@ select.mcp-ui-input { width:auto; min-width:150px; }
           case 'forbidden': return t('taskSupportForbidden')
           default: return t('taskSupportUnspecified')
         }
+      }
+
+      function resourceEntry(item, key, template) {
+        const uri = template ? item.uriTemplate : item.uri
+        const title = typeof item.title === 'string' && item.title.trim() !== ''
+          ? item.title
+          : typeof item.name === 'string' && item.name.trim() !== '' ? item.name : ''
+        const description = typeof item.description === 'string' && item.description.trim() !== '' ? item.description : ''
+        const mime = typeof item.mimeType === 'string' ? item.mimeType : ''
+        return h('div', { key, className: 'mcp-ui-resource-item' }, [
+          h('div', { key: 'head', className: 'mcp-ui-resource-head' }, [
+            h('code', { key: 'uri', className: 'mcp-ui-tool-name' }, String(uri)),
+            mime === '' ? null : h('span', { key: 'mime', className: 'mcp-ui-badge' }, mime),
+          ]),
+          title === '' ? null : h('p', { key: 'name', className: 'mcp-ui-resource-name' }, title),
+          description === '' ? null : h('p', { key: 'desc', className: 'mcp-ui-tool-desc' }, description),
+        ])
       }
 
       if (props.view === 'summary') {
@@ -1427,6 +1530,11 @@ select.mcp-ui-input { width:auto; min-width:150px; }
             const canLogout = oauth && (state === 'connected' || state === 'failed' || state === 'reconnecting'
               || (state === 'authorizing' && !authorizationInProgress))
             const toolsId = 'mcp-ui-tools-' + name
+            const resourcesId = 'mcp-ui-resources-' + name
+            const resourceView = isRecord(resourceViews[name]) ? resourceViews[name] : {}
+            const resourcesOpen = resourceView.open === true
+            const resourceEntries = Array.isArray(resourceView.resources) ? resourceView.resources : []
+            const resourceTemplateEntries = Array.isArray(resourceView.resourceTemplates) ? resourceView.resourceTemplates : []
             return h('article', { key: name, className: 'mcp-ui-card', 'data-enabled': serverEnabled }, [
               h('div', { key: 'head', className: 'mcp-ui-card-head' }, [
                 h('code', { key: 'name', className: 'mcp-ui-name' }, name),
@@ -1477,6 +1585,14 @@ select.mcp-ui-input { width:auto; min-width:150px; }
                   'aria-controls': toolsId,
                   onClick: () => toggleTools(name),
                 }, t(openTools[name] === true ? 'hideTools' : 'viewTools')),
+                h('button', {
+                  key: 'resources',
+                  type: 'button',
+                  className: 'mcp-ui-btn',
+                  'aria-expanded': resourcesOpen,
+                  'aria-controls': resourcesId,
+                  onClick: () => toggleResources(name),
+                }, t(resourcesOpen ? 'hideResources' : 'viewResources')),
                 h('button', {
                   key: 'reconnect',
                   type: 'button',
@@ -1573,6 +1689,45 @@ select.mcp-ui-input { width:auto; min-width:150px; }
                       ])
                     }),
                   ])) : null,
+              resourcesOpen ? h('div', { key: 'resources', id: resourcesId, className: 'mcp-ui-tool-list' }, [
+                h('div', { key: 'title-row', className: 'mcp-ui-tool-list-head' }, [
+                  h('p', { key: 'title', className: 'mcp-ui-section-title' }, t('resourcesPanelTitle')),
+                  h('button', {
+                    key: 'refresh',
+                    type: 'button',
+                    className: 'mcp-ui-btn mcp-ui-btn-small',
+                    disabled: resourceView.loading === true,
+                    onClick: () => void loadResources(name),
+                  }, t('resourcesRefresh')),
+                ]),
+                h('p', { key: 'hint', className: 'mcp-ui-hint' }, t('resourcesHint')),
+                resourceView.loading === true
+                  ? h('p', { key: 'loading', className: 'mcp-ui-tool-empty' }, t('resourcesLoading'))
+                  : resourceView.error !== undefined && resourceView.error !== null
+                    ? h('p', { key: 'error', className: 'mcp-ui-error', role: 'alert' }, resourceView.error)
+                    : resourceView.loaded === true
+                      ? (resourceEntries.length === 0 && resourceTemplateEntries.length === 0
+                        ? h('p', { key: 'empty', className: 'mcp-ui-tool-empty' }, t('resourcesEmpty'))
+                        : [
+                            h('div', { key: 'resources-section', className: 'mcp-ui-resource-section' }, [
+                              h('p', { key: 'title', className: 'mcp-ui-section-title' },
+                                t('resourcesTitle') + ' · ' + t('resourcesCount', { count: resourceEntries.length })),
+                              resourceEntries.length === 0
+                                ? h('p', { key: 'empty', className: 'mcp-ui-tool-empty' }, t('resourcesNoResources'))
+                                : h('div', { key: 'list', className: 'mcp-ui-resource-list' },
+                                  resourceEntries.map((item, index) => resourceEntry(item, 'resource-' + index, false))),
+                            ]),
+                            h('div', { key: 'templates-section', className: 'mcp-ui-resource-section' }, [
+                              h('p', { key: 'title', className: 'mcp-ui-section-title' },
+                                t('resourceTemplatesTitle') + ' · ' + t('resourcesCount', { count: resourceTemplateEntries.length })),
+                              resourceTemplateEntries.length === 0
+                                ? h('p', { key: 'empty', className: 'mcp-ui-tool-empty' }, t('resourcesNoTemplates'))
+                                : h('div', { key: 'list', className: 'mcp-ui-resource-list' },
+                                  resourceTemplateEntries.map((item, index) => resourceEntry(item, 'template-' + index, true))),
+                            ]),
+                          ])
+                      : null,
+              ]) : null,
               pendingRemove === name ? h('div', { key: 'confirm', className: 'mcp-ui-confirm' }, [
                 h('span', { key: 'text' }, [t('removeConfirm', { name }), ' ', t('removeHint')]),
                 h('button', {

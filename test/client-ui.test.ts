@@ -110,6 +110,20 @@ async function createHarness(initialServers: Record<string, unknown> = {
               }
               return new Response(JSON.stringify({ ok: true, action: 'logout', serverName: body!.serverName, outcome: 'cleared' }), { status: 200 })
             }
+            if (body!.action === 'listResources') {
+              return new Response(JSON.stringify({
+                ok: true,
+                action: 'listResources',
+                serverName: body!.serverName,
+                resources: [
+                  { uri: 'note://welcome', name: 'welcome', title: 'Welcome note', description: 'A small Markdown note.', mimeType: 'text/markdown' },
+                  { uri: 'blob://tiny', name: 'tiny-blob', mimeType: 'application/octet-stream' },
+                ],
+                resourceTemplates: [
+                  { uriTemplate: 'greet://{name}', name: 'greeting', description: 'Parameterized greeting resource.', mimeType: 'text/plain' },
+                ],
+              }), { status: 200 })
+            }
             return new Response(JSON.stringify({ ok: false, error: 'unsupported action' }), { status: 400 })
           }
           if (body!.exportConfig !== undefined) {
@@ -568,6 +582,32 @@ describe('MCP server management client page', () => {
       await TestRenderer.act(async () => { h.renderer.unmount() })
       h.restoreFetch()
       vi.unstubAllGlobals()
+    }
+  }, 30_000)
+
+  it('loads and displays server resources and resource templates on demand', async () => {
+    const h = await createHarness()
+    try {
+      await TestRenderer.act(async () => { h.renderer.update(React.createElement(h.component, { view: 'page' })) })
+      expect(text(h.renderer)).not.toContain('note://welcome')
+      await clickInCard(h.renderer, 'demo', 'View resources')
+      await flush()
+      await flush()
+      expect(text(h.renderer)).toContain('Resources and resource templates')
+      expect(text(h.renderer)).toContain('note://welcome')
+      expect(text(h.renderer)).toContain('Welcome note')
+      expect(text(h.renderer)).toContain('A small Markdown note.')
+      expect(text(h.renderer)).toContain('text/markdown')
+      expect(text(h.renderer)).toContain('greet://{name}')
+      expect(text(h.renderer)).toContain('Resource templates')
+      expect(text(h.renderer)).toContain('Parameterized greeting resource.')
+      expect(h.actions.some(action => action.action === 'listResources' && action.serverName === 'demo')).toBe(true)
+
+      await clickInCard(h.renderer, 'demo', 'Hide resources')
+      expect(text(h.renderer)).not.toContain('note://welcome')
+    } finally {
+      await TestRenderer.act(async () => { h.renderer.unmount() })
+      h.restoreFetch()
     }
   }, 30_000)
 

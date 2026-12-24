@@ -81,6 +81,7 @@
 - 用 `${credential:NAME}` 引用 DSH credentials，不在状态或错误文本中暴露解析后的值
 - 显示每个 server 的实时连接状态（disabled / connecting / connected / reconnecting / authorizing / failed / conflict）、工具数、下一次重试时间和错误，并定时刷新
 - 展开“查看 tools”，查看该 server 的公开 tool 名（`mcp__<server>__<tool>`），并可单独启用/停用每个 tool；展开 tool 详情查看 input schema、调用超时和 task 支持，也可复制 tool 名
+- 展开“查看 resources”，按需列出该 server 的 resources 和 resource templates（URI / uriTemplate、名称、描述、mimeType）；这是只读清单，不读取 resource 内容
 - 用每个 server 卡片的启用/停用开关暂停或恢复连接（写入 `config.servers.<name>.enabled`），无需删除配置
 - 对 server 执行“重连”（被动重连，语义同 `/mcp-connector reconnect`）和 OAuth 服务器的“授权”（显式授权，语义同 `/mcp-connector auth`）；授权等待期间显示“打开授权页”链接；OAuth server 的“退出授权”按钮经确认后清除已保存的 OAuth 凭据并回到 `authorizing`
 
@@ -234,6 +235,10 @@ profile 里挂载了 DSH 的 `mcp-resources` 服务时，它会提供三个共�
 - 读到的 resource 文本会进入模型上下文；它和工具结果一样都是服务器提供的不可信内容。二进制 `blob` 保留在 JSON canonical 结果里，DSH 渲染为长度描述，不会投影成原生图片/音频。
 - v0.5 会订阅 `resources/list_changed`（server 声明 capability 时）；DSH 的 resource provider 每次 list/read 都直接向 server 请求，所以无需重建 provider，下一次 list 会看到新列表。不支持按 URI 的 `resources/subscribe` / `notifications/resources/updated`。
 - profile 没有挂载 `mcpResources` 服务时，插件仍然提供 tools 和 `/mcp-connector status`，只是不注册 resource provider。
+
+### 管理页的 Resources 列表
+
+每张 server 卡片有“查看 resources”按钮。展开时浏览器调用管理 API `POST { revision, action: "listResources", serverName }`，该 action 对当前连接依次执行 `resources/list` 与 `resources/templates/list`（SDK 聚合所有分页），返回 `{ ok, action, serverName, resources, resourceTemplates }`。界面显示每个 resource 的 `uri` / 模板的 `uriTemplate`、`title` 或 `name`、`description`、`mimeType`；没有 capability 时显示空清单，服务不在 connected 状态或请求失败时显示错误。列表按需加载、不随 3 秒状态轮询刷新，使用清单里的“刷新”按钮重新拉取。该入口只展示清单，不读取 resource 内容（读取仍用 DSH 的 `list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource` 共享工具或 `ctx.mcpResources`）；`listResources` 不改配置，也不触发插件重载。
 
 ## Prompts
 

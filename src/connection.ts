@@ -40,6 +40,8 @@ import {
   RELATED_TASK_META_KEY,
   specTypeSchemas,
   type ListPromptsResult,
+  type ListResourcesResult,
+  type ListResourceTemplatesResult,
   type Tool,
   type Transport,
 } from '@modelcontextprotocol/client'
@@ -1529,6 +1531,18 @@ export class McpConnection {
         }
       }
     })
+  }
+
+  /** List every resource advertised by the server (the SDK aggregates pages). */
+  async listResources(signal: AbortSignal, agent?: Agent): Promise<ListResourcesResult['resources']> {
+    const result = await this.requestResource({ method: 'resources/list' }, signal, agent) as ListResourcesResult
+    return result.resources
+  }
+
+  /** List every resource template advertised by the server (the SDK aggregates pages). */
+  async listResourceTemplates(signal: AbortSignal, agent?: Agent): Promise<ListResourceTemplatesResult['resourceTemplates']> {
+    const result = await this.requestResource({ method: 'resources/templates/list' }, signal, agent) as ListResourceTemplatesResult
+    return result.resourceTemplates
   }
 
   /** List every prompt advertised by the server (the SDK aggregates pages). */

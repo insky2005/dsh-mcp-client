@@ -406,6 +406,18 @@ authx-mcp: conflict — serverName "authx-mcp" 已被内置 MCP manager 使用�
 
 状态包括 `connecting`、`connected`（工具数）、`reconnecting`（attempt/maxAttempts、下一次重试时间、最近错误）、`authorizing`（OAuth 授权 URL，可选）、`failed`（可读原因）以及 `conflict`（冲突提示）。无 URL 的 `authorizing` 表示需要运行 `/mcp-connector auth <serverName>` 开始授权；出现 URL 表示浏览器授权流程已启动，URL 可用于手动继续。
 
+不带参数时只显示状态摘要。`/mcp-connector status <serverName>` 会精确匹配一个已配置 server，显示状态行后列出当前已注册的公开 tool 名：
+
+```text
+demo: connected, 3 tools
+Tools:
+  - mcp__demo__echo
+  - mcp__demo__add
+  - mcp__demo__pid
+```
+
+该清单直接读取当前 DSH tools 注册视图中 `mcp__<serverName>__` 前缀的名称；未知 serverName 会返回错误。
+
 ## 生命周期与错误处理
 
 - 工具、`/mcp-connector status`、`/mcp-connector prompt` 和 resource provider 的 disposer 都由 `ctx.effect` 管理；插件卸载/重载时先注销 resource provider、工具与命令，再 `client.close()`，stdio 子进程随 transport 关闭。

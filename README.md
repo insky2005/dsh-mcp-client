@@ -63,7 +63,7 @@ OAuth 的完整配置字段和行为见 [详细参考](docs/reference.md)。
 
 | 子命令 | 用途 |
 |---|---|
-| `status [serverName]` | 查看各 server 的状态、工具数、重连或授权信息 |
+| `status [serverName]` | 查看各 server 状态；带 serverName 时列出该 server 的 tool 清单 |
 | `prompt <server> [prompt] [JSON]` | 加载 MCP prompt；只写 server 可列出 prompts |
 | `auth <serverName>` | 强制重新走一遍 OAuth 浏览器授权 |
 | `reconnect <serverName>` | 立即被动重连；复用或刷新已有 token，不主动打开浏览器 |

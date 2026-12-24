@@ -21,6 +21,7 @@ import { UrlConsentBroker, type UrlConsentWebServer } from './url-consent.js'
 import {
   builtInConflictMessage,
   createStatusCommand,
+  formatStatus,
   renderStatuses,
   resourceConflictMessage,
   toolConflictMessage,
@@ -188,13 +189,22 @@ async function applyConfigured(ctx: Context, config: Config): Promise<void> {
     {
       name: 'status',
       usage: 'status [serverName]',
-      description: 'Show configured MCP servers, connection status, and tool counts.',
+      description: 'Show server statuses; pass a serverName to list its registered tools.',
       handler: (invocation, args) => {
-        const filter = args.trim()
-        if (filter === '') return statusCommand.handler(invocation)
-        const filtered = statusEntries().filter(entry => entry.name.includes(filter))
-        if (filtered.length === 0) return { kind: 'success', text: `No MCP servers matching ${JSON.stringify(filter)}.` }
-        return { kind: 'success', text: renderStatuses(filtered) }
+        const serverName = args.trim()
+        if (serverName === '') return statusCommand.handler(invocation)
+        const entry = statusEntries().find(item => item.name === serverName)
+        if (entry === undefined) {
+          return { kind: 'error', text: `MCP server ${JSON.stringify(serverName)} is not configured.` }
+        }
+        const prefix = `mcp__${serverName}__`
+        const toolNames = ctx.tools.getAll()
+          .map(definition => definition.name)
+          .filter(name => name.startsWith(prefix))
+          .sort((a, b) => a.localeCompare(b))
+        const lines = [formatStatus(entry), toolNames.length === 0 ? 'Tools: none' : 'Tools:']
+        for (const name of toolNames) lines.push(`  - ${name}`)
+        return { kind: 'success', text: lines.join('\n') }
       },
     },
     {

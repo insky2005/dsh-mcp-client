@@ -12,6 +12,7 @@
 - 监听 `credentials/reference-updated` / `credentials/record-updated`，凭据补齐或轮换后无需重载插件即可重连。
 - 新增 `/mcp-connector reconnect <serverName>`：立即重试，重置重连预算，不主动启动浏览器授权。
 - 补充 OAuth 被动重连的回归覆盖：有效 grant、过期后 refresh、永久拒绝 refresh token 三种情况。
+- `/mcp-connector status <serverName>` 在状态行下列出该 server 当前注册的 tool 名单。
 
 ### 修复
 

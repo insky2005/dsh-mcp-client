@@ -2343,8 +2343,15 @@ describe('/mcp-connector command', () => {
       expect(help).toContain('task-list [serverName]')
       expect(await commandText(h, 'mcp-connector', 'help')).toBe(help)
 
-      expect(await commandText(h, 'mcp-connector', 'status demo')).toMatch(/^demo: connected, \d+ tools$/m)
-      expect(await commandText(h, 'mcp-connector', 'status missing')).toBe('No MCP servers matching "missing".')
+      const summary = await commandText(h, 'mcp-connector', 'status')
+      expect(summary).toMatch(/^demo: connected, \d+ tools$/m)
+      expect(summary).not.toContain('Tools:')
+      const detail = await commandText(h, 'mcp-connector', 'status demo')
+      expect(detail).toMatch(/^demo: connected, \d+ tools$/m)
+      expect(detail).toContain('Tools:')
+      expect(detail).toContain('  - mcp__demo__add')
+      expect(detail).toContain('  - mcp__demo__echo')
+      await expect(commandText(h, 'mcp-connector', 'status missing')).rejects.toThrow('MCP server "missing" is not configured.')
 
       const definition = h.commands.get('mcp-connector')!
       const unknown = await definition.handler({ rawInput: 'unknown-command', signal: new AbortController().signal } as never)

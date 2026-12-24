@@ -1,6 +1,6 @@
 {
   "name": "@insky2005/dsh-mcp-client",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "An independent DSH bundle that connects external MCP servers and exposes their tools, resources, prompts, elicitation, subscriptions and tasks.",
   "type": "module",
   "license": "MIT",
@@ -20,6 +20,7 @@
     "locale/*.json",
     "icon.svg",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "engines": {

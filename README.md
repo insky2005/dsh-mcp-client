@@ -4,7 +4,18 @@
 
 - 包名：`@insky2005/dsh-mcp-client`
 - 插件行 id：`insky2005-dsh-mcp-client`
-- v0.7 范围：在 v0.6 的 tools / resources / prompts / elicitation / subscriptions / Tasks 之上增加**自动重连与 task 续跑**、**`${credential:...}` 凭据模板**和 **Streamable HTTP OAuth**（metadata discovery、动态客户端注册、authorization code + PKCE、DSH webServer 回调、token 持久化/刷新）；同时支持 **stdio** 和 **streamable-http**
+- v0.8 范围：在 v0.7 的 **自动重连与 task 续跑**、**`${credential:...}` 凭据模板**和 **Streamable HTTP OAuth** 之上，增加**初次连接失败退避重试**、**凭据热更新自动重连**、**`/mcp-reconnect`**，并修复 URL elicitation 等待生命周期和 OAuth 静默刷新/重新授权边界；同时支持 **stdio** 和 **streamable-http**
+
+
+## v0.8.0 更新
+
+- 初次连接失败也按 `reconnect` 策略退避重试；耗尽后可用 `/mcp-reconnect <serverName>` 手动重试
+- 监听 `credentials/reference-updated` / `credentials/record-updated`，凭据补齐或轮换后无需重载插件
+- URL elicitation：取消等待会中止原始 MCP 请求，原始请求结束后面板自动关闭
+- OAuth：`/mcp-auth` 显式强制重新授权，`/mcp-reconnect` 保持被动刷新；服务端拒绝 refresh token 时清掉失效 grant 并回到 `authorizing`
+- 本轮稳定修复：可选 OAuth 服务启动等待、重启复用 grant、`/mcp-auth` 的 `serverName` 输入提示
+
+详见 [CHANGELOG.md](./CHANGELOG.md)。
 
 ## 安装
 
@@ -14,7 +25,7 @@
 
 ```sh
 npm pack
-dsh plugin --profile desktop add ./insky2005-dsh-mcp-client-0.7.0.tgz
+dsh plugin --profile desktop add ./insky2005-dsh-mcp-client-0.8.0.tgz
 ```
 
 安装后可确认插件行显示正常，并在新会话中输入 `/mcp-status`。
@@ -73,9 +84,9 @@ dsh plugin --profile desktop add ./insky2005-dsh-mcp-client-0.7.0.tgz
 
 未知字段会报配置校验错误。stdio 子进程的环境不是整个 `process.env`，而是 `@deepseek-ai/dsh-subprocess` 的 `scrubbedParentEnv()` 再合并用户配置的 `env`。
 
-v0.7 仍**不支持**：`toolLoading: on-demand`、整个 server 的 `enabled` 开关、按 URI 的 `resources/subscribe` 更新通知。2026 Tasks 扩展和 2025-11-25 legacy Tasks 均已支持。
+v0.8 仍**不支持**：`toolLoading: on-demand`、整个 server 的 `enabled` 开关、按 URI 的 `resources/subscribe` 更新通知。2026 Tasks 扩展和 2025-11-25 legacy Tasks 均已支持。
 
-## 自动重连（v0.7）
+## 自动重连（v0.7 起）
 
 每个已成功建立过的连接断开后，插件按 `reconnect` 策略进行有界指数退避重连：
 
@@ -100,7 +111,7 @@ reconnect:
 - 监听 `credentials/record-updated`：OAuth grant 记录更新时，非连接态会立即重连；连接中时 token provider 会在每次请求读取最新 record，不会打断正在进行的调用。
 - `/mcp-reconnect <serverName>`：立即重试一次，并重置后续自动退避预算，适用于初次失败、已耗尽 `maxAttempts`、或想手动刷新连接的情况。它只走被动授权：复用 access token，过期时用 refresh token 刷新，**不会打开浏览器**。成功后会重新 `tools/list` 并替换工具注册；如果 refresh token 被授权服务器拒绝，会清掉失效 grant 并显示 `authorizing`，此时再用 `/mcp-auth`。`/mcp-auth` 则始终是显式重新授权流程，即使当前 grant 仍有效也会清掉并打开浏览器。
 
-## 凭据模板（v0.7）
+## 凭据模板（v0.7 起）
 
 stdio 的 `command` / `args` / `env` 值 / `cwd`，以及 streamable-http 的 `url` / `headers` 值都支持 `${credential:NAME}`：
 
@@ -115,7 +126,7 @@ servers:
 
 `NAME` 是 DSH credential reference（POSIX 环境变量样式，如 `API_TOKEN`），值每次建立/重连连接时通过 `ctx.credentials.resolve()` 重新解析，不写回配置。引用了不存在的凭据时，该 server 的状态显示 `credential "NAME" is not configured`，不会使用或打印任何 secret。已解析和 OAuth 得到的 secret 会从连接错误、status 与 warning 文本中替换为 `[redacted]`。格式错误的 `${...}`（不是恰好一个 `${credential:NAME}`）会在配置校验时拒绝。未使用模板时不需要 `ctx.credentials`。
 
-## OAuth（v0.7，仅 streamable-http）
+## OAuth（v0.7 起，仅 streamable-http）
 
 给 HTTP server 增加 `oauth: {}` 即启用：
 
@@ -257,7 +268,7 @@ MCP server 可以在 tool call、resource 请求或 prompt 请求期间请求用
 - `mcp__demo2025__elicit_url`：Accept 后显示 `waiting for completion` 等待面板；收到 completion notification 后自动关闭；`Reopen URL` / `Cancel tool call` 可用；后者会真正取消原始 MCP 调用。
 - detail 里的 URL consent 链接点击后直接作为 `accept` 回答，并关闭原来的问题面板。
 
-自动测试在 `test/integration.test.ts` 中覆盖同样的流程；版本号为 `0.7.0`。
+自动测试在 `test/integration.test.ts` 中覆盖同样的流程；版本号为 `0.8.0`。
 
 ### 2026-07-28 URL-mode 示例
 
@@ -426,7 +437,7 @@ authx-mcp: conflict — serverName "authx-mcp" 已被内置 MCP manager 使用�
 ## 生命周期与错误处理
 
 - 工具、`/mcp-status`、`/mcp-prompt` 和 resource provider 的 disposer 都由 `ctx.effect` 管理；插件卸载/重载时先注销 resource provider、工具与命令，再 `client.close()`，stdio 子进程随 transport 关闭。
-- 某一台 server 连接失败不会让整个插件失败，也不会影响其他 server；失败原因进入 `/mcp-status`。自动重连只作用于已建立过的连接，按 `reconnect` 策略执行并复用同一连接对象。
+- 某一台 server 连接失败不会让整个插件失败，也不会影响其他 server；失败原因进入 `/mcp-status`。初次连接失败与已建立连接断开走同一套有界退避，连接对象和资源/命令注册保留，恢复后补注册工具；凭据引用更新也可立即触发重连。
 - 每次工具调用、resource 请求或 prompt 请求都用插件自己的可暂停计时器实现 `toolCallTimeoutMs`；取消信号始终合并进 SDK 请求。等待用户回答 elicitation 时暂停这个计时器，改用 `userQuestions` 的动态等待预算，回答后恢复剩余时间。超时和取消都会稳定地 reject，错误里带有 server 名和请求对象名。
 - 客户端握手显式使用 `versionNegotiation: { mode: 'auto' }`，同时支持 `2026-07-28` 和 `2025-11-25` 协议。v0.4 在 `userQuestions` 服务存在时声明 `elicitation: { form: {}, url: {} }`；否则 capabilities 仍是 `{}`。
 
@@ -445,4 +456,4 @@ npm pack --dry-run
 
 源码在 `src/`：`index.ts`（插件入口）、`config.ts`（配置 schema）、`connection.ts`（官方 SDK 连接、重连 supervisor 与 tool/resource/prompt/elicitation 请求）、`templates.ts`（凭据模板解析/脱敏）、`oauth.ts`（OAuth callback 路由、凭据记录、刷新与授权流程）、`naming.ts`（公开工具名）、`tools.ts`（tools 桥接与事务性注册）、`prompts.ts`（`/mcp-prompt` 与 prompt 渲染）、`elicitation.ts`（elicitation schema → userQuestions 映射）、`status.ts`（`/mcp-status`）、`url-open.ts`（host 默认浏览器打开）、`url-consent.ts`（一次性 URL consent 路由）。测试使用官方 SDK 写的假 MCP server（`test/fake-server.ts`）：`modern` 只接受 2026 协议，`legacy` 走旧协议；它同时提供 text、blob、template、会失败的 resource，text、多角色、非文本内容的 prompts，以及 form / URL elicitation 与 MRTR 工具；HTTP 由 `createMcpHandler` / `legacyStatelessFallback` 提供。`test/oauth-server.ts` 是测试用的 OAuth authorization server + 受保护 MCP 代理；`test/legacy-task-server.ts` 提供 legacy Tasks 流程。
 
-发布前先完成本地目录和 tarball 验证。`npm pack --dry-run` 应包含 `lib/`、`cordis.patch.yml`、`locale/*.json`、`icon.svg` 和 `README.md`。发布命令为 `npm publish --access public`；v0.7.0 尚未自动发布。
+发布前先完成本地目录和 tarball 验证。`npm pack --dry-run` 应包含 `lib/`、`cordis.patch.yml`、`locale/*.json`、`icon.svg`、`README.md` 和 `CHANGELOG.md`。发布命令为 `npm publish --access public`；v0.8.0 尚未自动发布。

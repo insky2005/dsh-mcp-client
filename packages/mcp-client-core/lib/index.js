@@ -12,3 +12,4 @@ export { openExternalUrl } from './url-open.js';
 export { McpClient, createMcpClient } from './runtime.js';
 export * from './elicitation.js';
 export { reconnectDelayMs } from './reconnect.js';
+export { CORE_VERSION } from './version.js';

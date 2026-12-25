@@ -10,6 +10,7 @@
     "build": "npm run build --workspace @insky2005/mcp-client-core && npm run build --workspace @insky2005/dsh-mcp-client",
     "typecheck": "npm run build --workspace @insky2005/mcp-client-core && npm run typecheck --workspace @insky2005/mcp-client-core && npm run typecheck --workspace @insky2005/dsh-mcp-client",
     "test": "npm run build --workspace @insky2005/mcp-client-core && npm run test --workspace @insky2005/mcp-client-core && npm run test --workspace @insky2005/dsh-mcp-client",
-    "accept:core": "node scripts/accept-core-package.mjs"
+    "accept:core": "node scripts/accept-core-package.mjs",
+    "release:check": "node scripts/release-version.mjs check"
   }
 }

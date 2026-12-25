@@ -1,6 +1,6 @@
 {
   "name": "@insky2005/dsh-mcp-client",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "A DSH MCP connector that bridges external MCP servers into DSH tools, resources, prompts, elicitation, subscriptions, tasks, reconnect and OAuth.",
   "type": "module",
   "license": "MIT",
@@ -51,7 +51,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@insky2005/mcp-client-core": "0.1.0",
+    "@insky2005/mcp-client-core": "0.12.0",
     "@modelcontextprotocol/client": "2.6.0",
     "yaml": "^2.9.1",
     "zod": "4.6.6"
@@ -92,5 +92,14 @@
   },
   "publishConfig": {
     "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/insky2005/dsh-mcp-client.git",
+    "directory": "packages/dsh-mcp-client"
+  },
+  "homepage": "https://github.com/insky2005/dsh-mcp-client#readme",
+  "bugs": {
+    "url": "https://github.com/insky2005/dsh-mcp-client/issues"
   }
 }

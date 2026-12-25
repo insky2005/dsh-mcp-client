@@ -14,3 +14,4 @@ export { McpClient, createMcpClient } from './runtime.js';
 export type { McpClientOptions, McpRuntimeEvent } from './runtime.js';
 export * from './elicitation.js';
 export { reconnectDelayMs } from './reconnect.js';
+export { CORE_VERSION } from './version.js';

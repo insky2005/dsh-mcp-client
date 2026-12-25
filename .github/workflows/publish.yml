@@ -1,0 +1,86 @@
+name: Publish npm packages
+
+on:
+  push:
+    tags:
+      - 'v*'
+  schedule:
+    # UTC 00:00 = 08:00 Asia/Shanghai. Publishes a development snapshot
+    # only when the committed release-train version is a stable target.
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Verify and publish
+    if: github.repository == 'insky2005/dsh-mcp-client'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Resolve channel and release version
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            dist_tag="$(node scripts/release-version.mjs verify-tag "${GITHUB_REF_NAME}")"
+          else
+            version="$(node scripts/release-version.mjs prepare-dev)"
+            dist_tag="dev"
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          printf 'dist_tag=%s\n' "$dist_tag" >> "$GITHUB_OUTPUT"
+          printf '### Publishing %s via npm tag %s\n' "$version" "$dist_tag" >> "$GITHUB_STEP_SUMMARY"
+      - run: npm run build
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run accept:core
+      - name: Publish core unless this exact version already exists
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ steps.release.outputs.version }}"
+          if npm view "@insky2005/mcp-client-core@${version}" version >/dev/null 2>&1; then
+            echo "@insky2005/mcp-client-core@${version} already exists; skipping"
+          else
+            npm publish --workspace @insky2005/mcp-client-core --access public --provenance --tag "${{ steps.release.outputs.dist_tag }}"
+          fi
+      - name: Publish DSH adapter unless this exact version already exists
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ steps.release.outputs.version }}"
+          if npm view "@insky2005/dsh-mcp-client@${version}" version >/dev/null 2>&1; then
+            echo "@insky2005/dsh-mcp-client@${version} already exists; skipping"
+          else
+            npm publish --workspace @insky2005/dsh-mcp-client --access public --provenance --tag "${{ steps.release.outputs.dist_tag }}"
+          fi
+      - name: Create GitHub release for stable and beta tags
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME already exists"
+          elif [[ "$GITHUB_REF_NAME" == *-beta.* ]]; then
+            gh release create "$GITHUB_REF_NAME" --generate-notes --prerelease
+          else
+            gh release create "$GITHUB_REF_NAME" --generate-notes
+          fi

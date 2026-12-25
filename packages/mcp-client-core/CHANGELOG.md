@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 — 开发中
+## 0.12.0 — 开发中
 
 - 从 `@insky2005/dsh-mcp-client` 提取 host-neutral MCP client core。
 - 提供可独立启动的 `McpClient` runtime 和单 server `McpSession`，自带多 server 生命周期、重连、请求期限/取消、discovery、elicitation、Tasks 和 OAuth 协议。

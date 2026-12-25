@@ -1,6 +1,6 @@
 {
   "name": "@insky2005/mcp-client-core",
-  "version": "0.1.0",
+  "version": "0.12.0",
   "description": "Host-neutral, runnable MCP client core for embedding in Agent hosts",
   "type": "module",
   "license": "MIT",
@@ -35,5 +35,17 @@
     "@types/node": "^24.0.0",
     "typescript": "^5.9.0",
     "vitest": "^3.2.4"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/insky2005/dsh-mcp-client.git",
+    "directory": "packages/mcp-client-core"
+  },
+  "homepage": "https://github.com/insky2005/dsh-mcp-client#readme",
+  "bugs": {
+    "url": "https://github.com/insky2005/dsh-mcp-client/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

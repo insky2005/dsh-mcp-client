@@ -12,6 +12,7 @@ import { LegacyCallToolResponseSchema, LegacyTaskListResultSchema, LegacyTaskRes
 import { taskRecordKey } from './task-record.js';
 import { z } from 'zod';
 import { SecretRedactor } from './redactor.js';
+import { CORE_VERSION } from './version.js';
 import { RequestLifecycle } from './request-lifecycle.js';
 import { reconnectDelayMs } from './reconnect.js';
 import { openExternalUrl } from './url-open.js';
@@ -129,7 +130,7 @@ export class McpSession {
     constructor(name, config, options = {}) {
         this.name = name;
         this.config = { ...config, reconnect: { ...DEFAULT_RECONNECT_CONFIG, ...(config.reconnect ?? {}) } };
-        this.clientInfo = options.clientInfo ?? { name: 'mcp-client-core', version: '0.1.0' };
+        this.clientInfo = options.clientInfo ?? { name: 'mcp-client-core', version: CORE_VERSION };
         this.resolveConfig = options.resolveConfig ?? (async () => this.config);
         this.events = options.events ?? {};
         this.onReconnected = options.onReconnected ?? this.events.onReconnected;

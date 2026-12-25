@@ -317,7 +317,7 @@ MCP server 可以在 tool call、resource 请求或 prompt 请求期间请求用
 - `mcp__demo2025__elicit_url`：Accept 后显示 `waiting for completion` 等待面板；收到 completion notification 后自动关闭；`Reopen URL` / `Cancel tool call` 可用；后者会真正取消原始 MCP 调用。
 - detail 里的 URL consent 链接点击后直接作为 `accept` 回答，并关闭原来的问题面板。
 
-自动测试在 `test/integration.test.ts` 中覆盖同样的流程；版本号为 `0.11.0`。
+自动测试在 `test/integration.test.ts` 中覆盖同样的流程；版本号为 `0.12.0`。
 
 ### 2026-07-28 URL-mode 示例
 

@@ -29,6 +29,7 @@ import { taskRecordKey, type TaskRecord, type TaskRecordStore } from './task-rec
 import { z } from 'zod'
 import type { ConnectionState } from './connection-state.js'
 import { SecretRedactor } from './redactor.js'
+import { CORE_VERSION } from './version.js'
 import { RequestLifecycle } from './request-lifecycle.js'
 import { reconnectDelayMs } from './reconnect.js'
 import { McpOAuth, type OAuthCallbacks } from './oauth.js'
@@ -248,7 +249,7 @@ export class McpSession {
   constructor(name: string, config: McpServerConfig, options: McpSessionOptions = {}) {
     this.name = name
     this.config = { ...config, reconnect: { ...DEFAULT_RECONNECT_CONFIG, ...(config.reconnect ?? {}) } }
-    this.clientInfo = options.clientInfo ?? { name: 'mcp-client-core', version: '0.1.0' }
+    this.clientInfo = options.clientInfo ?? { name: 'mcp-client-core', version: CORE_VERSION }
     this.resolveConfig = options.resolveConfig ?? (async () => this.config)
     this.events = options.events ?? {}
     this.onReconnected = options.onReconnected ?? this.events.onReconnected

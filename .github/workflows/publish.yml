@@ -43,6 +43,9 @@ jobs:
             version="$(node scripts/release-version.mjs prepare-dev)"
             dist_tag="dev"
           fi
+          # The tag is the version source: stamp the exact version only in this
+          # runner checkout. Beta releases do not need a version-only commit.
+          node scripts/release-version.mjs set "$version" >/dev/null
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
           printf 'dist_tag=%s\n' "$dist_tag" >> "$GITHUB_OUTPUT"
           printf '### Publishing %s via npm tag %s\n' "$version" "$dist_tag" >> "$GITHUB_STEP_SUMMARY"

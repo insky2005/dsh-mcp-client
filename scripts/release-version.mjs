@@ -23,8 +23,8 @@ function readJson(file) { return JSON.parse(readFileSync(file, 'utf8')) }
 function writeJson(file, value) { writeFileSync(file, JSON.stringify(value, null, 2) + '\n') }
 function currentVersion() { const version = readJson(corePackage).version; if (!semver.test(version)) fail(`invalid package version: ${version}`); return version }
 
-function check(version) {
-  if (!semver.test(version)) fail(`invalid release version: ${version}`)
+function problems(version) {
+  if (!semver.test(version)) return [`invalid release version: ${version}`]
   const core = readJson(corePackage), dsh = readJson(dshPackage), lock = readJson(lockFile)
   const problems = []
   if (core.version !== version) problems.push(`${CORE_NAME}: ${core.version} != ${version}`)
@@ -39,7 +39,12 @@ function check(version) {
   const dshSource = readFileSync(dshVersionFile, 'utf8')
   if (!coreSource.includes(`CORE_VERSION = '${version}'`)) problems.push('core src/version.ts is out of sync')
   if (!dshSource.includes(`CLIENT_VERSION = '${version}'`)) problems.push('DSH src/version.ts is out of sync')
-  if (problems.length > 0) fail(`release version is inconsistent:\n  - ${problems.join('\n  - ')}`)
+  return problems
+}
+
+function check(version) {
+  const issues = problems(version)
+  if (issues.length > 0) fail(`release version is inconsistent:\n  - ${issues.join('\n  - ')}`)
 }
 
 function set(version) {
@@ -72,7 +77,16 @@ function verifyTag(tag) {
     if (!/^beta\.[1-9]\d*$/.test(pre)) fail(`unsupported pre-release tag: ${tag} (use x.y.z-beta.N)`)
     distTag = 'beta'
   }
-  check(version)
+  // The committed version is the next stable target (for example 0.12.0).
+  // A beta tag derives its exact version in CI instead of recording a second
+  // version-only commit. Exact-version commits from older releases still work.
+  const base = pre === undefined ? version : version.slice(0, -(pre.length + 1))
+  const accepted = pre === undefined ? [version] : [base, version]
+  if (!accepted.some(candidate => problems(candidate).length === 0)) {
+    const details = problems(base)
+    fail(`release version is inconsistent with ${tag}; expected committed target ${base}`
+      + `${pre === undefined ? '' : ` or exact ${version}`}:\n  - ${details.join('\n  - ')}`)
+  }
   console.log(distTag)
 }
 

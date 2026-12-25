@@ -36,7 +36,7 @@ DSH_HOME ?= $(HOME)/.dsh
 PROFILE ?= mcpdev
 PROFILE_DIR := $(DSH_HOME)/profiles/$(PROFILE)
 
-.PHONY: help install-deps build build-core build-adapter typecheck test accept-core check \
+.PHONY: help install-deps build build-core build-adapter typecheck test accept-core check-lib check \
 	pack pack-core use-packed-core use-workspace-core resolve-core \
 	profile-init profile-status install-local link-local remove-local clean
 
@@ -48,6 +48,7 @@ help:
 	@printf '%s\n' '  make typecheck          根目录 typecheck（会先构建 core）'
 	@printf '%s\n' '  make test               根目录测试'
 	@printf '%s\n' '  make accept-core        空目录只装 core tarball 的验收'
+	@printf '%s\n' '  make check-lib          build 后检查已提交的 lib 是否与 src 一致'
 	@printf '%s\n' '  make check              typecheck + test + accept-core'
 	@printf '%s\n' '  make pack               构建并把 core/adapter 的 tgz 打进 dist/'
 	@printf '%s\n' '  make use-packed-core    把 dist 里的 core tgz 装进 adapter（--no-save，临时）'
@@ -83,7 +84,10 @@ test:
 accept-core:
 	$(NPM) run accept:core
 
-check: typecheck test accept-core
+check-lib:
+	$(NPM) run check:lib
+
+check: typecheck test accept-core check-lib
 
 pack: build
 	$(NPM) pack --workspace $(CORE) --pack-destination dist

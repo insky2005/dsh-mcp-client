@@ -69,7 +69,9 @@ node --input-type=module -e "console.log(import.meta.resolve('@insky2005/mcp-cli
 
 让正在跑的 DSH 用上新代码：DSH Desktop 的 `desktop` profile 如果是用 `link:` 装的 adapter（查看方法见 §3.1），**完全退出并重开 DSH**（或按你所用环境的 profile 重载方式）即可；HMR 只热更新配置，源码改动必须重启。
 
-`npm run typecheck` 在根目录会自动先 build core；`npm test` 也一样。单独跑 adapter 的 `npm run typecheck --workspace @insky2005/dsh-mcp-client` 之前，要确认 core 已经 build 过（否则 `lib/*.d.ts` 可能是旧的）。
+`npm run typecheck` 在根目录会先全量 build core 与 adapter；`npm test` 也一样。单独跑 adapter 的 `npm run typecheck --workspace @insky2005/dsh-mcp-client` 之前，要确认 core 已经 build 过（否则 `lib/*.d.ts` 可能是旧的）。
+
+`npm run check:lib` 会在全量 build 后检查 `packages/*/lib` 是否有未提交的差异（`typecheck` / `test` 都会先 build，但不会阻止你忘记提交生成的 lib）。CI 会跑这一步。
 
 ### 2.3 如果确实要用「打包后的 core」去喂 dsh-mcp-client
 
@@ -111,6 +113,7 @@ npm install
 ### 2.4 常见坑
 
 - 只改 `src/` 不 build：adapter 读的是 `lib/`，看不到变化。
+- 改了 `src/`、build 了但忘了提交生成的 `lib/`：`npm run check:lib` 会在 CI 失败，必须把生成的 `lib` 一起提交。
 - TypeScript 编辑器里类型不更新：core 的 `.d.ts` 也在 `lib/`，重新 build core 才会生成。
 - 跑过 §2.3 的 tarball 验证之后，别忘记删 `packages/dsh-mcp-client/node_modules/@insky2005/mcp-client-core`，否则后续 core build 不会生效（解析被嵌套副本挡住）。
 - 在根目录做 `npm pack` 时要显式 `--pack-destination dist`：workspace 下 npm 会忽略包内 `.npmrc` 的 `pack-destination`（会警告 `ignoring workspace config`），不加参数会把 `.tgz` 放到仓库根目录。

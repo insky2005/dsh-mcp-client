@@ -16,6 +16,7 @@
 
 ### 发布工程
 
+- 根目录 `typecheck` / `test` 现在会先全量 build 两个包；新增 `npm run check:lib`，CI 检查已提交的 `lib` 与 `src` 一致，避免漏提交 adapter 编译产物。
 - 新增 GitHub Actions CI 与发布流水线：稳定版使用 `latest`，预发布使用 `beta`，从 `main` 的定时/手动快照使用 `dev`。
 - 两个包从 `0.12.0` 起共用一条 release train 版本号，DSH 包精确依赖同版本 core。
 - 发布版本先行写入并受校验，避免 GitHub tag、package.json、客户端版本号与依赖版本漂移。

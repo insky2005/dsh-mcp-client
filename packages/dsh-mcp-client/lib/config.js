@@ -20,6 +20,8 @@ const ReconnectSchema = z.object({
 const OAuthSchema = z.object({
     clientId: z.string(),
     scope: z.string(),
+    clientRegistration: z.union([z.const('auto'), z.const('cimd'), z.const('dcr')]),
+    clientMetadataUrl: z.string(),
     requestTimeoutMs: z.number().default(10_000),
     authorizationTimeoutMs: z.number().default(600_000),
 });
@@ -145,12 +147,38 @@ export function validateConfigShape(input) {
                 const oauth = server.oauth;
                 if (!isRecord(oauth))
                     fail(`server "${serverName}": "oauth" must be an object`, [...path, 'oauth']);
-                rejectUnknownKeys(oauth, new Set(['clientId', 'scope', 'requestTimeoutMs', 'authorizationTimeoutMs']), [...path, 'oauth'], 'oauth');
+                rejectUnknownKeys(oauth, new Set([
+                    'clientId', 'scope', 'clientRegistration', 'clientMetadataUrl',
+                    'requestTimeoutMs', 'authorizationTimeoutMs',
+                ]), [...path, 'oauth'], 'oauth');
                 if (oauth.clientId !== undefined && (typeof oauth.clientId !== 'string' || oauth.clientId.trim() === '')) {
                     fail(`server "${serverName}": "oauth.clientId" must be a non-empty string`, [...path, 'oauth', 'clientId']);
                 }
                 if (oauth.scope !== undefined && typeof oauth.scope !== 'string') {
                     fail(`server "${serverName}": "oauth.scope" must be a string`, [...path, 'oauth', 'scope']);
+                }
+                if (oauth.clientRegistration !== undefined
+                    && oauth.clientRegistration !== 'auto' && oauth.clientRegistration !== 'cimd' && oauth.clientRegistration !== 'dcr') {
+                    fail(`server "${serverName}": "oauth.clientRegistration" must be "auto", "cimd", or "dcr"`, [...path, 'oauth', 'clientRegistration']);
+                }
+                if (oauth.clientMetadataUrl !== undefined) {
+                    if (typeof oauth.clientMetadataUrl !== 'string') {
+                        fail(`server "${serverName}": "oauth.clientMetadataUrl" must be a string`, [...path, 'oauth', 'clientMetadataUrl']);
+                    }
+                    let valid = false;
+                    try {
+                        const url = new URL(oauth.clientMetadataUrl);
+                        valid = url.protocol === 'https:' && url.pathname !== '' && url.pathname !== '/';
+                    }
+                    catch {
+                        valid = false;
+                    }
+                    if (!valid) {
+                        fail(`server "${serverName}": "oauth.clientMetadataUrl" must be an absolute https URL with a non-root path`, [...path, 'oauth', 'clientMetadataUrl']);
+                    }
+                }
+                if (oauth.clientRegistration === 'cimd' && oauth.clientMetadataUrl === undefined) {
+                    fail(`server "${serverName}": "oauth.clientRegistration"="cimd" requires "oauth.clientMetadataUrl"`, [...path, 'oauth', 'clientMetadataUrl']);
                 }
                 for (const field of ['requestTimeoutMs', 'authorizationTimeoutMs']) {
                     const value = oauth[field];

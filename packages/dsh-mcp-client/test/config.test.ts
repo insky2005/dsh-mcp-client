@@ -232,4 +232,31 @@ describe('Config schema', () => {
     } } }).some(message => message.includes('not a credential template'))).toBe(true)
   })
 
+  it('validates oauth client registration settings', () => {
+    const valid = validate({ servers: { x: {
+      transport: 'streamable-http',
+      url: 'https://example.test/mcp',
+      oauth: {
+        clientRegistration: 'cimd',
+        clientMetadataUrl: 'https://client.example.test/oauth/client-metadata.json',
+      },
+    } } }) as { value?: { servers: { x: { oauth: Record<string, unknown> } } }; messages?: string[] }
+    expect(valid.messages).toBeUndefined()
+    expect(valid.value?.servers.x.oauth.clientRegistration).toBe('cimd')
+    expect(valid.value?.servers.x.oauth.clientMetadataUrl).toBe('https://client.example.test/oauth/client-metadata.json')
+
+    expect(messages({ servers: { x: {
+      transport: 'streamable-http', url: 'https://example.test/mcp',
+      oauth: { clientRegistration: 'cimd' },
+    } } }).some(message => message.includes('clientMetadataUrl'))).toBe(true)
+    expect(messages({ servers: { x: {
+      transport: 'streamable-http', url: 'https://example.test/mcp',
+      oauth: { clientRegistration: 'cimd', clientMetadataUrl: 'http://client.example.test/metadata' },
+    } } }).some(message => message.includes('clientMetadataUrl'))).toBe(true)
+    expect(messages({ servers: { x: {
+      transport: 'streamable-http', url: 'https://example.test/mcp',
+      oauth: { clientMetadataUrl: 'https://client.example.test' },
+    } } }).some(message => message.includes('clientMetadataUrl'))).toBe(true)
+  })
+
 })

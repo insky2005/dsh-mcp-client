@@ -210,6 +210,23 @@ export declare class McpSession {
      * for every MCP request made over this connection.
      */
     private runRequest;
+    /**
+     * Handle a 2026-07-28 403 insufficient_scope challenge (SEP-2350). Add the
+     * challenged scopes to the requested scope union, run the interactive
+     * authorization (browser), wait for the reconnected client, and let the
+     * caller retry the original operation once on that fresh connection.
+     */
+    private stepUpInsufficientScope;
+    /** Wait until a step-up authorization yields a connected fresh generation. */
+    private waitForStepUpConnection;
+    /**
+     * Handle a 2025-11-25 URLElicitationRequiredError (-32042). The server
+     * returns URL-mode elicitations in the error data; after the user consents,
+     * wait for `notifications/elicitation/complete`, then retry the request once.
+     */
+    private answerUrlElicitationRequired;
+    /** Wait for 2025-11-25 completion notifications, bounded by the elicitation budget. */
+    private waitForUrlElicitationCompletions;
     /** Wait for the 2025 completion notification, including one already received. */
     private waitForElicitationComplete;
     /**
@@ -221,17 +238,6 @@ export declare class McpSession {
     private beginElicitation;
     /** The request context of the single in-flight caller, when attribution is unambiguous. */
     private currentRequestContext;
-    /** Standard-schema validator that accepts either a normal result or a 2026 task handle. */
-    private createTaskAwareResultSchema;
-    /**
-     * Install 2026 CreateTaskResult handling for every request method this
-     * plugin issues besides tools/call (which uses TasksClientExtension). Typed
-     * SDK methods still call `this.request`; overriding that one seam preserves
-     * their pagination and response-cache behavior.
-     */
-    private installTaskAwareRequestDispatch;
-    /** Send one request with a task-aware schema, following any task it returns. */
-    private requestTaskAware;
     /**
      * Forward one `tools/call`, combining the caller's cancellation with a
      * per-call timeout. Errors always name the server and upstream tool.

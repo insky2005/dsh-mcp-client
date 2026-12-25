@@ -15,6 +15,7 @@ import {
   inputRequired,
   inputResponse,
   legacyStatelessFallback,
+  UrlElicitationRequiredError,
   type McpServerFactory,
 } from '@modelcontextprotocol/server'
 import { InMemoryTaskStore, TasksExtension } from '@modelcontextprotocol/server/ext/tasks'
@@ -76,6 +77,8 @@ export interface FakeServerOptions {
   listChangedState?: { dynamicTool: boolean }
   /** Install the 2026 Tasks extension and register task_echo / task_input tools. */
   tasks?: boolean
+  /** Register a legacy tool that first answers with URLElicitationRequiredError (-32042). */
+  urlElicitationRequired?: boolean
   /** Reuse an existing task store (e.g. across per-request server instances). */
   taskStore?: InMemoryTaskStore
   /** Override the Tasks extension's default poll interval (default 25ms in tests). */
@@ -544,6 +547,27 @@ export function createFakeServer(options: FakeServerOptions = {}): McpServer {
     })
   }
 
+  if (options.urlElicitationRequired === true) {
+    let calls = 0
+    server.registerTool('elicit_required', {
+      description: 'Requires a URL-mode elicitation through the legacy 2025-11-25 error flow.',
+    }, async () => {
+      calls += 1
+      if (calls === 1) {
+        const elicitationId = 'fake-url-elicitation-1'
+        const notify = server.server.createElicitationCompletionNotifier(elicitationId)
+        setTimeout(() => { void notify().catch(() => undefined) }, 100)
+        throw new UrlElicitationRequiredError([{
+          mode: 'url',
+          elicitationId,
+          url: 'https://example.test/authorize',
+          message: 'Please authorize access to continue.',
+        }], 'A URL-mode elicitation is required')
+      }
+      return { content: [{ type: 'text' as const, text: 'url-elicitation-complete' }] }
+    })
+  }
+
   return server
 }
 
@@ -662,6 +686,7 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
     listChanged: process.argv.includes('list-changed'),
     tasks: process.argv.includes('tasks'),
     taskRequests: process.argv.includes('task-requests'),
+    urlElicitationRequired: process.argv.includes('url-elicitation-required'),
     skipElicitationCompletion: process.argv.includes('no-elicitation-complete'),
   })
 }

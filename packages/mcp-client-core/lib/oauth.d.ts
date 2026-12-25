@@ -33,6 +33,9 @@ declare const OAuthRecordSchema: z.ZodObject<{
     redirectUri: z.ZodString;
     configuredClientId: z.ZodOptional<z.ZodString>;
     configuredScope: z.ZodOptional<z.ZodString>;
+    configuredClientRegistration: z.ZodOptional<z.ZodString>;
+    configuredClientMetadataUrl: z.ZodOptional<z.ZodString>;
+    stepUpScope: z.ZodOptional<z.ZodString>;
     issuer: z.ZodOptional<z.ZodString>;
     clientInformation: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
     discoveryState: z.ZodOptional<z.ZodUnknown>;
@@ -101,6 +104,8 @@ export declare class McpOAuth {
     private refreshChain;
     private closed;
     private secretSink?;
+    /** Scope union widened by a 403 insufficient_scope challenge, if any. */
+    private stepUpScope;
     private readonly clientName;
     constructor(serverName: string, rawUrl: string, config: McpOAuthConfig, credentials: OAuthCredentialStore, broker: OAuthCallbackBroker, options?: McpOAuthOptions);
     /** Whether an interactive browser flow currently owns this server's grant. */
@@ -109,9 +114,20 @@ export declare class McpOAuth {
     setSecretSink(sink: (value: string | undefined) => void): this;
     private rememberRecordSecrets;
     private prefix;
+    private registrationMode;
+    /** The CIMD URL handed to the SDK, or undefined when this mode must not use it. */
+    private cimdUrl;
     private usable;
     /** Read and validate the OAuth record for the current resolved endpoint. */
     read(serverUrl: string): Promise<OAuthRecord | undefined>;
+    /** The scope to request next: the configured scope, widened after a challenge. */
+    private requestedScope;
+    /**
+     * Remember the scope set from a 403 insufficient_scope WWW-Authenticate
+     * challenge (SEP-2350). RFC 6749 section 6 does not let a refresh widen scope,
+     * so the caller must run an interactive authorization with this union.
+     */
+    addChallengeScope(serverUrl: string, requiredScope: string): Promise<string | undefined>;
     private update;
     private saveTokens;
     private clearTokens;

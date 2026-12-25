@@ -176,6 +176,11 @@ window.__ModuleLoader__.load({
       oauthHint: 'OAuth token 保存在 DSH credentials 中；启用时不能配置 Authorization header。',
       oauthScope: 'Scope（可选）',
       oauthClientId: 'Client ID（可选）',
+      oauthClientRegistration: '客户端注册方式',
+      oauthClientRegistrationHint: 'auto：AS 支持 CIMD 时使用 Client ID Metadata Document，否则 DCR；cimd：只用 CIMD；dcr：只用动态客户端注册。已配置 clientId 时优先使用该预注册客户端。',
+      oauthClientMetadataUrl: 'Client Metadata URL（CIMD）',
+      oauthClientMetadataUrlHint: '适配层提供的 HTTPS 元数据文档 URL（含非根路径）。文档的 client_id 必须等于该 URL，redirect_uris 需包含回调地址。',
+      errOAuthClientMetadataUrl: '请输入带非根路径的 https URL。',
       advanced: '高级设置',
       timeouts: '超时',
       toolCallTimeout: 'Tool call timeout (ms)',
@@ -354,6 +359,11 @@ window.__ModuleLoader__.load({
       oauthHint: 'OAuth tokens stay in DSH credentials. Do not set an Authorization header when OAuth is enabled.',
       oauthScope: 'Scope (optional)',
       oauthClientId: 'Client ID (optional)',
+      oauthClientRegistration: 'Client registration',
+      oauthClientRegistrationHint: 'auto: use a Client ID Metadata Document when the AS advertises CIMD, otherwise DCR; cimd: CIMD only; dcr: Dynamic Client Registration only. A configured clientId takes precedence.',
+      oauthClientMetadataUrl: 'Client Metadata URL (CIMD)',
+      oauthClientMetadataUrlHint: 'HTTPS metadata document URL supplied by the deployment (non-root path). Its client_id must equal this URL and redirect_uris must include the callback.',
+      errOAuthClientMetadataUrl: 'Enter an https URL with a non-root path.',
       advanced: 'Advanced settings',
       timeouts: 'Timeouts',
       toolCallTimeout: 'Tool call timeout (ms)',
@@ -498,6 +508,8 @@ window.__ModuleLoader__.load({
         oauthEnabled: oauth !== null,
         oauthScope: asText(oauth && oauth.scope),
         oauthClientId: asText(oauth && oauth.clientId),
+        oauthClientRegistration: oauth && (oauth.clientRegistration === 'cimd' || oauth.clientRegistration === 'dcr') ? oauth.clientRegistration : 'auto',
+        oauthClientMetadataUrl: asText(oauth && oauth.clientMetadataUrl),
         oauthRequestTimeoutMs: asNumberText(oauth && oauth.requestTimeoutMs, DEFAULTS.oauthRequestTimeoutMs),
         oauthAuthorizationTimeoutMs: asNumberText(oauth && oauth.authorizationTimeoutMs, DEFAULTS.oauthAuthorizationTimeoutMs),
         reconnectEnabled: reconnect.enabled !== false,
@@ -602,9 +614,25 @@ window.__ModuleLoader__.load({
         }
         const requestTimeoutMs = readPositive(draft.oauthRequestTimeoutMs, 'oauthRequestTimeoutMs')
         const authorizationTimeoutMs = readPositive(draft.oauthAuthorizationTimeoutMs, 'oauthAuthorizationTimeoutMs')
+        const registration = draft.oauthClientRegistration === 'cimd' || draft.oauthClientRegistration === 'dcr'
+          ? draft.oauthClientRegistration : 'auto'
+        const clientMetadataUrl = draft.oauthClientMetadataUrl.trim()
+        if (clientMetadataUrl !== '') {
+          let valid = false
+          try {
+            const url = new URL(clientMetadataUrl)
+            valid = url.protocol === 'https:' && url.pathname !== '' && url.pathname !== '/'
+          } catch {}
+          if (!valid) errors.oauthClientMetadataUrl = translate(t, 'errOAuthClientMetadataUrl')
+        }
+        if (registration === 'cimd' && clientMetadataUrl === '') {
+          errors.oauthClientMetadataUrl = translate(t, 'errOAuthClientMetadataUrl')
+        }
         oauth = {
           ...(draft.oauthScope.trim() === '' ? {} : { scope: draft.oauthScope.trim() }),
           ...(draft.oauthClientId.trim() === '' ? {} : { clientId: draft.oauthClientId.trim() }),
+          ...(registration === 'auto' ? {} : { clientRegistration: registration }),
+          ...(clientMetadataUrl === '' ? {} : { clientMetadataUrl }),
           requestTimeoutMs,
           authorizationTimeoutMs,
         }
@@ -1925,6 +1953,16 @@ select.mcp-ui-input { width:auto; min-width:150px; }
               d.oauthEnabled ? h('div', { key: 'fields', className: 'mcp-ui-grid' }, [
                 h(TextInput, { key: 'scope', id: 'mcp-ui-oauth-scope', label: t('oauthScope'), value: d.oauthScope, disabled: saving, onChange: value => set({ oauthScope: value }) }),
                 h(TextInput, { key: 'client', id: 'mcp-ui-oauth-client', label: t('oauthClientId'), value: d.oauthClientId, disabled: saving, onChange: value => set({ oauthClientId: value }) }),
+                h(Field, { key: 'registration', id: 'mcp-ui-oauth-registration', label: t('oauthClientRegistration'), hint: t('oauthClientRegistrationHint') },
+                  h('select', {
+                    id: 'mcp-ui-oauth-registration', className: 'mcp-ui-input', value: d.oauthClientRegistration, disabled: saving,
+                    onChange: event => set({ oauthClientRegistration: event.target.value }),
+                  }, [
+                    h('option', { key: 'auto', value: 'auto' }, 'auto'),
+                    h('option', { key: 'cimd', value: 'cimd' }, 'cimd'),
+                    h('option', { key: 'dcr', value: 'dcr' }, 'dcr'),
+                  ])),
+                h(TextInput, { key: 'metadata', id: 'mcp-ui-oauth-metadata', label: t('oauthClientMetadataUrl'), hint: t('oauthClientMetadataUrlHint'), error: e.oauthClientMetadataUrl, value: d.oauthClientMetadataUrl, disabled: saving, onChange: value => set({ oauthClientMetadataUrl: value }) }),
               ]) : null,
             ]) : null,
           ]),

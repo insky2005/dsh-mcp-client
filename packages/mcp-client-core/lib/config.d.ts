@@ -21,6 +21,19 @@ export interface McpOAuthConfig {
     scope?: string;
     requestTimeoutMs: number;
     authorizationTimeoutMs: number;
+    /**
+     * How to obtain a client_id when pre-registered `clientId` is not set.
+     * `auto` (default) prefers CIMD when the authorization server advertises
+     * support and `clientMetadataUrl` is supplied, then falls back to DCR.
+     * `cimd` requires CIMD support; `dcr` always uses Dynamic Client Registration.
+     */
+    clientRegistration?: 'auto' | 'cimd' | 'dcr';
+    /**
+     * Host-provided URL of a Client ID Metadata Document (an HTTPS URL with a
+     * non-root path). Core uses it as clientMetadataUrl; the host owns and
+     * serves the document (including its matching redirect_uris).
+     */
+    clientMetadataUrl?: string;
 }
 export declare const DEFAULT_TOOL_CALL_TIMEOUT_MS = 60000;
 export declare const DEFAULT_ELICITATION_TIMEOUT_MS = 300000;

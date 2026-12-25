@@ -56,7 +56,7 @@
 | `elicitationTimeoutMs` | 否 | `300000` | 一次 elicitation 问题批次的**最小**等待预算（毫秒） |
 | `elicitationQuestionTimeoutMs` | 否 | `60000` | 每个 elicitation 问题的预算；总预算 = `max(elicitationTimeoutMs, 问题数 × 该值)` |
 | `reconnect` | 否 | 见下 | 自动重连策略：`enabled`、`initialDelayMs`、`maxDelayMs`、`maxAttempts` |
-| `oauth` | 否 | — | 仅 streamable-http；启用 OAuth，可设 `clientId`、`scope`、`requestTimeoutMs`、`authorizationTimeoutMs` |
+| `oauth` | 否 | — | 仅 streamable-http；启用 OAuth，可设 `clientId`、`scope`、`clientRegistration`（`auto` / `cimd` / `dcr`）、`clientMetadataUrl`、`requestTimeoutMs`、`authorizationTimeoutMs` |
 
 未知字段会报配置校验错误。stdio 子进程的环境不是整个 `process.env`，而是 `@deepseek-ai/dsh-subprocess` 的 `scrubbedParentEnv()` 再合并用户配置的 `env`。
 
@@ -173,12 +173,18 @@ servers:
         url: 'https://mcp.example.test/mcp'
         oauth:
           scope: 'mcp:read'          # 可选；缺省用 server 的 challenge/元数据
-          clientId: 'pre-registered' # 可选；缺省做动态客户端注册
+          clientId: 'pre-registered' # 可选；预注册 client_id，优先于下面的注册方式
+          # clientRegistration: 'auto'  # auto（默认）/ cimd / dcr
+          # clientMetadataUrl: 'https://your-host.example/oauth/client-metadata.json'  # 部署方托管的 CIMD 文档 URL
           requestTimeoutMs: 10000
           authorizationTimeoutMs: 600000
 ```
 
-实现使用官方 SDK 2.6 的 MCP OAuth 流程：Protected Resource / Authorization Server metadata discovery、动态客户端注册（没有 `clientId` 时）、Authorization Code + PKCE、token exchange。客户端 metadata 使用 `client_name: DeepSeek Harness`，并采用与内置客户端相同的 `/mcp/oauth/callback/<64位hex>` 回调路径形状，以匹配 authx 等部署的 DCR 信任类白名单。回调由 DSH 的 `webServer` 提供，每个 server 使用 `/mcp/oauth/callback/<64位sha256>`（与内置 MCP 客户端相同的 DCR 信任回调形状；在 DSH 中挂到 `webserver/request` 预路由事件上，避免跨站重定向被普通路由的 source check 拒绝；只接受本实例生成的随机 `state`，一次性使用并校验 `iss`）。启动和自动重连是 passive 的：只复用 access token 或 refresh token，不会自动打开浏览器。如果已有凭据无法刷新，该 server 进入 `authorizing` 并提示运行 `/mcp-connector auth <serverName>`；执行该命令后才打开默认浏览器，`/mcp-connector status` 同时显示 `authorizing — open <url>`。回调端口在 DSH 重启后会变化，但 token/refresh token 不绑定这个临时端口，不会因此触发重新登录。`authorizationTimeoutMs` 覆盖浏览器回调与 token exchange，超时后显示 `failed: ... OAuth authorization timed out`。
+实现使用官方 SDK 2.6 的 MCP OAuth 流程：Protected Resource / Authorization Server metadata discovery、按 `clientRegistration` 选择 Client ID Metadata Documents 或动态客户端注册、Authorization Code + PKCE、token exchange。客户端 metadata 使用 `client_name: DeepSeek Harness`，并采用与内置客户端相同的 `/mcp/oauth/callback/<64位hex>` 回调路径形状，以匹配 authx 等部署的 DCR 信任类白名单。回调由 DSH 的 `webServer` 提供，每个 server 使用 `/mcp/oauth/callback/<64位sha256>`（与内置 MCP 客户端相同的 DCR 信任回调形状；在 DSH 中挂到 `webserver/request` 预路由事件上，避免跨站重定向被普通路由的 source check 拒绝；只接受本实例生成的随机 `state`，一次性使用并校验 `iss`）。启动和自动重连是 passive 的：只复用 access token 或 refresh token，不会自动打开浏览器。如果已有凭据无法刷新，该 server 进入 `authorizing` 并提示运行 `/mcp-connector auth <serverName>`；执行该命令后才打开默认浏览器，`/mcp-connector status` 同时显示 `authorizing — open <url>`。回调端口在 DSH 重启后会变化，但 token/refresh token 不绑定这个临时端口，不会因此触发重新登录。`authorizationTimeoutMs` 覆盖浏览器回调与 token exchange，超时后显示 `failed: ... OAuth authorization timed out`。
+
+**Client ID Metadata Documents / 客户端注册方式（2026-07-28）**：`oauth.clientRegistration` 可选 `auto`（默认）、`cimd`、`dcr`；`oauth.clientMetadataUrl` 是部署方提供的 HTTPS 元数据文档 URL（必须含非根路径）。`auto` 在授权服务器声明 `client_id_metadata_document_supported: true` 且配置了 URL 时使用 CIMD（`client_id` 就是该 URL，不再发 DCR 注册请求），否则回退 DCR；`cimd` 只在 AS 声明支持时成功，未声明会明确失败；`dcr` 只走动态客户端注册。预注册 `clientId` 存在时优先。**元数据文档由适配层/部署方提供和托管**：文档的 `client_id` 必须等于该 URL，`redirect_uris` 必须包含当前 server 的 `/mcp/oauth/callback/<sha256>` 回调地址，`client_name` 等与使用的 client metadata 一致；core 只把该 URL 作为 `clientMetadataUrl` 交给 SDK 的 CIMD 流程并校验格式。DSH 不会用本地 HTTP origin 冒充 HTTPS 文档，需由部署方在可达的 HTTPS URL 上托管。注册方式、CIMD URL 和 DCR 的 clientInformation/discovery 都保存在同一个 OAuth record；切换 `clientRegistration` 或 `clientMetadataUrl` 会使旧 record 失效。
+
+**403 `insufficient_scope` step-up（2026-07-28）**：当已认证请求收到 `403 Forbidden` 且 `WWW-Authenticate: Bearer error="insufficient_scope", scope="…"` 时，把 challenged scope 与配置 scope、该 token 已授予的 scope 及已 step-up 的 scope 求并集，写进 OAuth record 的 `stepUpScope`，并用这个并集走一次同一套浏览器授权（refresh 不能扩大 scope）；授权成功、连接恢复后自动重试原请求一次。自动 step-up 失败或用户拒绝时，原请求仍以失败返回。最多只对同一请求自动重试一次。
 
 token、refresh token、expiresAt、动态注册的客户端信息与 discovery state 存在 `ctx.credentials` 的 record 中（key 为 `insky2005-dsh-mcp-client/oauth-<hash>`，hash 来自 serverName + 配置 URL，不含 secret）；不会写到配置或状态文本。连接被 401 拒绝但仍在有效期时，通过 refresh token 刷新后重试一次；`expiresAt` 已过时在下一次请求前主动刷新。refresh 失败会清掉不可用 token；下一次连接进入 `authorizing`，由 `/mcp-connector auth` 显式重新授权，不会自动弹浏览器。OAuth 的 bearer token 也复用于自动重连。`oauth` 不能与静态 `Authorization` header 同时配置；需要 `ctx.credentials` 和 DSH `webServer`，缺少时该 server 显示清晰的 `failed` 状态，不影响其他 server。 启动时如果这两个可选服务尚未挂载，插件会通过 Cordis 可选注入等待，服务就绪后再继续初始化，不会在启动顺序竞争时永久停在 `failed`。
 
@@ -288,6 +294,7 @@ MCP server 可以在 tool call、resource 请求或 prompt 请求期间请求用
 - **URL mode**：通过 `userQuestions` 显示 Claude 风格的问题：header 为 `MCP server “<server>” wants to open a URL`，question 为 server 的 message，detail 为完整 URL，选项为 `Accept` / `Decline`。选择 `Accept` 后 host 用系统默认浏览器打开 URL（macOS `open` / Linux `xdg-open` / Windows `rundll32`）并返回 `accept`。detail 里的 URL 也可点击：它是 DSH `webServer` 上的一次性 token 路由（`/dsh-mcp-client/url-consent/<token>`），点击本身即算 `accept`（并关闭问题面板），随后 302 到 server 提供的 URL。两种方式都要求显式用户动作；token 只消费一次，目标 URL 存在服务端，不从 query 读取；只接受合法 `https:` 绝对 URL，非法协议会在询问用户前报错。没有 `webServer` 时 detail 退化为不可点击的 URL 文本，仍可用 Accept 自动打开。
 - 2026 的 URL 流程里，server 可能在 out-of-band 完成前再次返回同一个 URL 的 `input_required`；同一顶层请求内已同意过的 URL 会复用 consent，**不再弹问题、也不重复打开浏览器**，直接自动返回 `accept`。返回 accept 后，工具 deadline 至少延长 `elicitationTimeoutMs`，给浏览器里的外部操作留时间。
 - legacy 2025 URL（带 `elicitationId`）：用户 Accept 后会再显示一个 Claude 风格的等待问题：header 为 `MCP server “<server>” — waiting for completion`，question 为 server message，detail 为 URL 和 `Waiting for the server to confirm completion…`，选项 `Reopen URL` / `Cancel tool call`。收到 `notifications/elicitation/complete` 后自动关闭等待面板；原始 MCP 调用结束（成功或失败）时也会由请求生命周期信号自动关闭，不依赖通知一定会到达；`Reopen URL` 重新打开浏览器，`Cancel tool call`（或直接关闭等待面板）会中止原 MCP 工具调用并返回用户取消错误，不再只是隐藏等待 UI。2026 没有该通知，靠 `input_required` 重试推进，不显示这个等待问题。
+- **2025-11-25 `URLElicitationRequiredError`（-32042）**：请求被这个 JSON-RPC 错误拒绝时，把 `data.elicitations` 里的 URL mode elicitation 逐条走同一个 URL 同意 UI；用户 Accept 后等待对应的 `notifications/elicitation/complete`（受 `elicitationTimeoutMs` 约束），再自动重试原请求一次。用户 Decline 或取消时保持原来的调用失败；等待面板仍提供 `Reopen URL` / `Cancel tool call` 的原有控制。2026-07-28 已移除该错误。
 - 最多进行 **10** 轮 input-required 重试；超过后失败。
 - `toolCallTimeoutMs` 是 MCP 请求等待超时；等待用户回答时**暂停**计时，回答后继续剩余时间。
 - 每次 `userQuestions.ask` 的等待超时为 `max(elicitationTimeoutMs, 问题数 × elicitationQuestionTimeoutMs)`，取整到平台 timer 上限；超时会使该次 elicitation 失败。
@@ -415,7 +422,7 @@ server.registerTool('elicit_url', { description: 'Request a URL elicitation' }, 
 
 已升级官方 SDK 到 2.6.0，并接入 MCP `2026-07-28` 的 **Tasks 扩展**（`io.modelcontextprotocol/tasks`）以及 `2025-11-25` 的 legacy Tasks 语义：
 
-- client 在 2026 请求的 capabilities 中声明 `io.modelcontextprotocol/tasks`；`tools/call` 以及本地实际发出的 `tools/list`、`prompts/list`、`prompts/get`、`resources/list`、`resources/templates/list`、`resources/read`、`completion/complete` 都可以返回 `resultType: "task"`，插件会走同一套 task 跟随并校验最终 result。
+- client 在 2026 请求的 capabilities 中声明 `io.modelcontextprotocol/tasks`。按 2026-07-28 Tasks 扩展的 *Supported Methods*，只有 `tools/call` 可以返回 `resultType: "task"`；插件通过 SDK 的 Tasks 扩展处理它的 `CreateTaskResult`。其它方法（`tools/list`、`resources/read`、`prompts/get` 等）若返回 `resultType: "task"`，按规范作为该请求的无效响应失败。 2026-07-28 modern 请求的 `clientCapabilities` 只保留 `extensions`；2025-11-25 legacy 的顶层 `capabilities.tasks` 只在 legacy `initialize`/legacy 连接上声明，不会混入 modern 请求（包括 `server/discover` 探测）。
 - 插件按 `pollIntervalMs` 用 `tasks/get` 轮询，直到 `completed` / `failed` / `cancelled`。
 - `completed` 的 `result` 按普通 `CallToolResult` 返回给 DSH；`failed` / `cancelled` 让工具调用失败。
 - `status: input_required` 时，把 `inputRequests` 交给同一个 `ctx.userQuestions` 流程（目前支持的 input 方法为 `elicitation/create`），再用 `tasks/update` 提交 `inputResponses`；已回答的 input key 会持久化，重启恢复后仍去重。

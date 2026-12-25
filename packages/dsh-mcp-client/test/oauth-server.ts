@@ -18,6 +18,8 @@ export interface FakeOAuthServer {
   currentAccessToken(): string | undefined
   expireAccessToken(): void
   setAvailable(available: boolean): void
+  /** Require these scopes on every authenticated MCP request; answer 403 otherwise. */
+  requireScope(scope: string | undefined): void
   close(): Promise<void>
 }
 
@@ -32,8 +34,17 @@ interface Code {
   scope?: string
 }
 
-export async function startOAuthProtectedServer(backendUrl: string): Promise<FakeOAuthServer> {
+export interface FakeOAuthServerOptions {
+  /** Advertise client_id_metadata_document_supported and accept an HTTPS URL as client_id. */
+  clientIdMetadataDocumentSupported?: boolean
+}
+
+export async function startOAuthProtectedServer(
+  backendUrl: string,
+  options: FakeOAuthServerOptions = {},
+): Promise<FakeOAuthServer> {
   const backend = new URL(backendUrl)
+  const clientIdMetadataDocumentSupported = options.clientIdMetadataDocumentSupported === true
   let origin = ''
   let registrationCount = 0
   const registeredClientNames: string[] = []
@@ -44,8 +55,10 @@ export async function startOAuthProtectedServer(backendUrl: string): Promise<Fak
   const codes = new Map<string, Code>()
   const refreshTokens = new Map<string, string>()
   const acceptedAccessTokens = new Set<string>()
+  const accessTokenScopes = new Map<string, string>()
   const requests: Array<Record<string, string>> = []
   let available = true
+  let requiredScope: string | undefined
 
   const json = (res: ServerResponse, status: number, body: unknown): void => {
     res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
@@ -56,6 +69,7 @@ export async function startOAuthProtectedServer(backendUrl: string): Promise<Fak
     const accessToken = `access-${randomUUID()}`
     const refreshToken = `refresh-${randomUUID()}`
     acceptedAccessTokens.add(accessToken)
+    accessTokenScopes.set(accessToken, scope)
     refreshTokens.set(refreshToken, scope)
     latestAccessToken = accessToken
     return {
@@ -131,6 +145,18 @@ export async function startOAuthProtectedServer(backendUrl: string): Promise<Fak
             res.end('Unauthorized')
             return
           }
+          if (requiredScope !== undefined) {
+            const granted = new Set((accessTokenScopes.get(token) ?? '').split(/\s+/).filter(Boolean))
+            const missing = requiredScope.split(/\s+/).filter(scope => scope !== '' && !granted.has(scope))
+            if (missing.length > 0) {
+              res.writeHead(403, {
+                'www-authenticate': `Bearer realm="fake-oauth", error="insufficient_scope", scope="${requiredScope}", resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"`,
+                'content-type': 'text/plain',
+              })
+              res.end('Insufficient scope')
+              return
+            }
+          }
           await proxyMcp(req, res, chunks)
           return
         }
@@ -159,8 +185,8 @@ export async function startOAuthProtectedServer(backendUrl: string): Promise<Fak
             grant_types_supported: ['authorization_code', 'refresh_token'],
             code_challenge_methods_supported: ['S256'],
             token_endpoint_auth_methods_supported: ['none'],
-            scopes_supported: ['mcp:read', 'offline_access'],
-            client_id_metadata_document_supported: false,
+            scopes_supported: ['mcp:read', 'mcp:write', 'offline_access'],
+            client_id_metadata_document_supported: clientIdMetadataDocumentSupported,
           })
           return
         }
@@ -193,7 +219,17 @@ export async function startOAuthProtectedServer(backendUrl: string): Promise<Fak
           const redirectUri = url.searchParams.get('redirect_uri')
           const clientId = url.searchParams.get('client_id')
           const state = url.searchParams.get('state')
-          if (redirectUri === null || clientId === null || state === null || clientId === '' || !clients.has(clientId)) {
+          let urlClientId = false
+          if (clientIdMetadataDocumentSupported && clientId !== null) {
+            try {
+              const parsed = new URL(clientId)
+              urlClientId = parsed.protocol === 'https:' && parsed.pathname !== '/' && parsed.pathname !== ''
+            } catch {
+              urlClientId = false
+            }
+          }
+          if (redirectUri === null || clientId === null || state === null || clientId === ''
+            || (!clients.has(clientId) && !urlClientId)) {
             res.writeHead(400, { 'content-type': 'text/plain' })
             res.end('invalid authorization request')
             return
@@ -276,6 +312,7 @@ export async function startOAuthProtectedServer(backendUrl: string): Promise<Fak
       if (latestAccessToken !== undefined) acceptedAccessTokens.delete(latestAccessToken)
     },
     setAvailable: (next) => { available = next },
+    requireScope: (scope) => { requiredScope = scope },
     close: async () => {
       server.closeAllConnections()
       await new Promise<void>((done) => server.close(() => done()))

@@ -1394,6 +1394,40 @@ describe('elicitation', () => {
       await cancelled.dispose()
     }
   }, 30_000)
+
+  it('answers a legacy -32042 URLElicitationRequiredError, waits for completion, and retries the call', async () => {
+    const asked: string[] = []
+    const questions = createUserQuestionsService((request) => {
+      const question = request.questions[0]!
+      asked.push(question.id)
+      if (question.id === 'mcp-elicitation-url') {
+        return { answers: [{ id: question.id, selected: ['Accept'] }] }
+      }
+      // The legacy waiting prompt stays open until the completion notification
+      // aborts it; answering it as a decline would cancel the original call.
+      return new Promise<AskUserQuestionAnswer>((_resolve, reject) => {
+        if (request.signal === undefined) {
+          reject(new Error('test: the waiting question has no signal'))
+          return
+        }
+        request.signal.addEventListener('abort', () => reject(new Error('test: waiting prompt closed')), { once: true })
+      })
+    })
+    const h = createTestContext({ userQuestions: questions.service, agent: TEST_AGENT })
+    await apply(h.ctx, resolveConfig({ demo: stdioConfig('legacy', {
+      args: [FAKE, 'legacy', 'url-elicitation-required'],
+      elicitationTimeoutMs: 2_000,
+    }) }))
+    try {
+      expect(textOf(await h.invoke('mcp__demo__elicit_required'))).toBe('url-elicitation-complete')
+      expect(asked[0]).toBe('mcp-elicitation-url')
+      expect(openUrlMock).toHaveBeenCalledWith('https://example.test/authorize')
+      // The retry ran after completion; the server only succeeds on its second call.
+      expect(await statusText(h)).toMatch(/^demo: connected, \d+ tools$/m)
+    } finally {
+      await h.dispose()
+    }
+  }, 30_000)
 })
 
 describe('conflicts', () => {
@@ -2085,6 +2119,134 @@ describe('OAuth for streamable-http', () => {
       headers: { authorization: 'Bearer static' },
     }) })).toThrow(/cannot be combined with an Authorization header/)
   })
+
+  it('uses the host-supplied Client ID Metadata Document when CIMD is selected and supported', async () => {
+    const backend = await startFakeHttpServer('modern')
+    const oauth = await startOAuthProtectedServer(backend.url, { clientIdMetadataDocumentSupported: true })
+    const credentials = createOAuthCredentials()
+    const web = createConsentWebServer()
+    const h = createTestContext({ credentials, webServer: web.server })
+    web.attach(h)
+    const metadataUrl = 'https://client.example.test/oauth/client-metadata.json'
+    try {
+      await apply(h.ctx, resolveConfig({ demo: httpConfig(oauth.mcpUrl, {
+        oauth: { scope: 'mcp:read', clientRegistration: 'cimd', clientMetadataUrl: metadataUrl },
+      }) }))
+      await waitForStatus(h, /^demo: authorizing /m)
+      await commandText(h, 'mcp-connector', 'auth demo')
+      const authorizationUrl = /open (https?:\/\/\S+)/.exec(await waitForStatus(h, /open https?:\/\//))![1]!
+      expect(new URL(authorizationUrl).searchParams.get('client_id')).toBe(metadataUrl)
+      expect(oauth.registrations()).toBe(0)
+      await approveOAuthInBrowser(authorizationUrl, web)
+      await waitUntil(() => h.tools.has('mcp__demo__echo'), 5_000)
+      expect(textOf(await h.invoke('mcp__demo__echo', { text: 'cimd-ok' }))).toBe('echo:cimd-ok')
+      expect(oauth.registrations()).toBe(0)
+      expect(oauth.tokenRequests().find(request => request.grant_type === 'authorization_code')?.client_id).toBe(metadataUrl)
+      const record = [...credentials.records.values()][0]!.payload as { clientInformation?: { client_id?: string } }
+      expect(record.clientInformation?.client_id).toBe(metadataUrl)
+    } finally {
+      await h.dispose()
+      await oauth.close()
+      await backend.close()
+    }
+  }, 30_000)
+
+  it('honors clientRegistration: dcr instead of CIMD even when a metadata URL is configured', async () => {
+    const backend = await startFakeHttpServer('modern')
+    const oauth = await startOAuthProtectedServer(backend.url, { clientIdMetadataDocumentSupported: true })
+    const credentials = createOAuthCredentials()
+    const web = createConsentWebServer()
+    const h = createTestContext({ credentials, webServer: web.server })
+    web.attach(h)
+    try {
+      await apply(h.ctx, resolveConfig({ demo: httpConfig(oauth.mcpUrl, {
+        oauth: {
+          scope: 'mcp:read',
+          clientRegistration: 'dcr',
+          clientMetadataUrl: 'https://client.example.test/oauth/client-metadata.json',
+        },
+      }) }))
+      await waitForStatus(h, /^demo: authorizing /m)
+      await commandText(h, 'mcp-connector', 'auth demo')
+      const authorizationUrl = /open (https?:\/\/\S+)/.exec(await waitForStatus(h, /open https?:\/\//))![1]!
+      expect(new URL(authorizationUrl).searchParams.get('client_id')).toMatch(/^test-client-/)
+      await approveOAuthInBrowser(authorizationUrl, web)
+      await waitUntil(() => h.tools.has('mcp__demo__echo'), 5_000)
+      expect(oauth.registrations()).toBe(1)
+      expect(textOf(await h.invoke('mcp__demo__echo', { text: 'dcr-ok' }))).toBe('echo:dcr-ok')
+    } finally {
+      await h.dispose()
+      await oauth.close()
+      await backend.close()
+    }
+  }, 30_000)
+
+  it('fails clearly when clientRegistration: cimd is requested but the AS does not advertise CIMD', async () => {
+    const backend = await startFakeHttpServer('modern')
+    const oauth = await startOAuthProtectedServer(backend.url)
+    const credentials = createOAuthCredentials()
+    const web = createConsentWebServer()
+    const h = createTestContext({ credentials, webServer: web.server })
+    web.attach(h)
+    try {
+      await apply(h.ctx, resolveConfig({ demo: httpConfig(oauth.mcpUrl, {
+        oauth: {
+          scope: 'mcp:read',
+          clientRegistration: 'cimd',
+          clientMetadataUrl: 'https://client.example.test/oauth/client-metadata.json',
+        },
+      }) }))
+      await waitForStatus(h, /^demo: authorizing /m)
+      await expect(commandText(h, 'mcp-connector', 'auth demo')).rejects.toThrow(/client_id_metadata_document_supported/)
+      expect(oauth.registrations()).toBe(0)
+      expect(oauth.authorizations()).toBe(0)
+    } finally {
+      await h.dispose()
+      await oauth.close()
+      await backend.close()
+    }
+  }, 30_000)
+
+  it('runs a scope step-up after a 403 insufficient_scope challenge and retries the original call', async () => {
+    const backend = await startFakeHttpServer('modern')
+    const oauth = await startOAuthProtectedServer(backend.url)
+    const credentials = createOAuthCredentials()
+    const web = createConsentWebServer()
+    const h = createTestContext({ credentials, webServer: web.server })
+    web.attach(h)
+    try {
+      await apply(h.ctx, resolveConfig({ demo: httpConfig(oauth.mcpUrl, { oauth: { scope: 'mcp:read' } }) }))
+      await waitForStatus(h, /^demo: authorizing /m)
+      await commandText(h, 'mcp-connector', 'auth demo')
+      const initialUrl = /open (https?:\/\/\S+)/.exec(await waitForStatus(h, /open https?:\/\//))![1]!
+      await approveOAuthInBrowser(initialUrl, web)
+      await waitUntil(() => h.tools.has('mcp__demo__echo'), 5_000)
+      expect(textOf(await h.invoke('mcp__demo__echo', { text: 'before-step-up' }))).toBe('echo:before-step-up')
+      expect(oauth.authorizations()).toBe(1)
+
+      // The next request is rejected with a 403 WWW-Authenticate challenge that
+      // requires a scope this token was not granted. The plugin must request a
+      // fresh authorization for the union and retry the same tool call.
+      oauth.requireScope('mcp:write')
+      const running = h.invoke('mcp__demo__echo', { text: 'after-step-up' })
+      const stepUpStatus = await waitForStatus(h, /open https?:\/\//)
+      const stepUpUrl = /open (https?:\/\/\S+)/.exec(stepUpStatus)![1]!
+      expect(oauth.authorizations()).toBe(1)
+      expect(openUrlMock).toHaveBeenCalledWith(stepUpUrl)
+      await approveOAuthInBrowser(stepUpUrl, web)
+      expect(textOf(await running)).toBe('echo:after-step-up')
+      expect(oauth.authorizations()).toBe(2)
+
+      const stepUpScope = (new URL(stepUpUrl).searchParams.get('scope') ?? '').split(' ')
+      expect(stepUpScope).toEqual(expect.arrayContaining(['mcp:read', 'mcp:write']))
+      expect(await statusText(h)).toMatch(/^demo: connected, \d+ tools$/m)
+      expect(textOf(await h.invoke('mcp__demo__echo', { text: 'after-step-up-again' }))).toBe('echo:after-step-up-again')
+    } finally {
+      await h.dispose()
+      await oauth.close()
+      await backend.close()
+    }
+  }, 30_000)
 })
 
 describe('automatic reconnect', () => {
@@ -2200,17 +2362,15 @@ describe('task notifications', () => {
   }, 30_000)
 })
 
-describe('2026 task-returning non-tool requests', () => {
-  it('accepts a CreateTaskResult from resources/read and returns the completed ReadResourceResult', async () => {
+describe('2026 task results are limited to tools/call', () => {
+  it('rejects a CreateTaskResult returned for resources/read as an invalid response', async () => {
     const config = stdioConfig('modern')
     config.args = [FAKE, 'modern', 'tasks', 'task-requests']
     const h = createTestContext()
     await apply(h.ctx, resolveConfig({ demo: config }))
     try {
-      const result = await h.requestResource('demo', { method: 'resources/read', uri: 'task://resource' }) as {
-        contents?: Array<{ text?: string }>
-      }
-      expect(result.contents?.[0]?.text).toBe('task-resource-complete')
+      await expect(h.requestResource('demo', { method: 'resources/read', uri: 'task://resource' }))
+        .rejects.toThrow(/Unsupported result type 'task'/)
     } finally {
       await h.dispose()
     }

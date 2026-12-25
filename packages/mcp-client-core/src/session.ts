@@ -12,15 +12,16 @@ import {
   type ElicitRequest,
   type ElicitResult,
   type GetPromptResult,
+  InsufficientScopeError,
   RELATED_TASK_META_KEY,
-  specTypeSchemas,
   type ListPromptsResult,
   type ListResourcesResult,
   type ListResourceTemplatesResult,
   type Tool,
   type Transport,
+  UrlElicitationRequiredError,
 } from '@modelcontextprotocol/client'
-import { TasksClientExtension, TASK_STATUSES, type DetailedTask } from '@modelcontextprotocol/client/ext/tasks'
+import { TasksClientExtension, type DetailedTask } from '@modelcontextprotocol/client/ext/tasks'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { DEFAULT_RECONNECT_CONFIG, type McpServerConfig } from './config.js'
 import { describeError } from './errors.js'
@@ -60,38 +61,32 @@ const SDK_TIMEOUT_DISABLED_MS = 2_147_483_647
 const TaskNotificationParamsSchema = z.object({ taskId: z.string() }).passthrough()
 
 /**
- * 2026 Tasks extension: CreateTaskResult may answer any supported request, not
- * just tools/call. These are the request methods this plugin actually issues;
- * their normal result validators come from the SDK's public spec schema set.
+ * The 2025-11-25 legacy Tasks capability lives on the top-level
+ * `capabilities.tasks`; the 2026-07-28 Tasks extension is advertised only as
+ * `capabilities.extensions['io.modelcontextprotocol/tasks']`. Advertise the
+ * legacy field only during the 2025 `initialize` handshake (and on a legacy
+ * connection); never on 2026-07-28 requests, including the server/discover
+ * probe. Both eras share one Client capability object, so this is an
+ * enumerable accessor read when the SDK serializes each request envelope.
  */
-const TASK_CAPABLE_REQUEST_SCHEMAS = {
-  'tools/list': 'ListToolsResult',
-  'prompts/list': 'ListPromptsResult',
-  'prompts/get': 'GetPromptResult',
-  'resources/list': 'ListResourcesResult',
-  'resources/templates/list': 'ListResourceTemplatesResult',
-  'resources/read': 'ReadResourceResult',
-  'completion/complete': 'CompleteResult',
-} as const
-
-type TaskCapableMethod = keyof typeof TASK_CAPABLE_REQUEST_SCHEMAS
-type TaskCapableSchemaName = (typeof TASK_CAPABLE_REQUEST_SCHEMAS)[TaskCapableMethod]
-
-type TaskHandleResult = { taskId: string; status: TaskRecord['status'] }
-type TaskAwareResult = { kind: 'task'; task: TaskHandleResult } | { kind: 'result'; value: unknown }
-
-function isStandardSchemaLike(value: unknown): boolean {
-  if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return false
-  return typeof (value as { '~standard'?: { validate?: unknown } })['~standard']?.validate === 'function'
-}
-
-function isTaskHandleResult(value: unknown): value is { resultType: 'task'; taskId: string; status: TaskRecord['status'] } {
-  if (typeof value !== 'object' || value === null) return false
-  const candidate = value as { resultType?: unknown; taskId?: unknown; status?: unknown }
-  return candidate.resultType === 'task'
-    && typeof candidate.taskId === 'string'
-    && typeof candidate.status === 'string'
-    && (TASK_STATUSES as readonly string[]).includes(candidate.status)
+function scopeLegacyTasksCapability(client: Client): void {
+  const capabilities = (client as unknown as { _capabilities?: Record<string, unknown> })._capabilities
+  const legacyTasks = capabilities?.tasks
+  if (capabilities === undefined || legacyTasks === undefined) return
+  Object.defineProperty(capabilities, 'tasks', {
+    enumerable: true,
+    configurable: true,
+    get: () => {
+      if (client.getProtocolEra() === 'modern') return undefined
+      if (client.getProtocolEra() === 'legacy') return legacyTasks
+      // Before negotiation the SDK has no transport attached: this is the
+      // server/discover probe, which must carry only the modern envelope.
+      // Inside the fallback initialize handshake the negotiated version is
+      // still unset, but the transport is attached, so legacy clients still
+      // receive the legacy Tasks capability.
+      return (client as unknown as { _transport?: unknown })._transport === undefined ? undefined : legacyTasks
+    },
+  })
 }
 
 /** Raised when a passive connection needs an explicit browser authorization. */
@@ -303,8 +298,7 @@ export class McpSession {
       },
     )
     const current = this.client
-    this.installTaskAwareRequestDispatch()
-
+    scopeLegacyTasksCapability(current)
     // 2026 Tasks extension pushes `notifications/tasks`; 2025-11-25 pushes the
     // optional `notifications/tasks/status`. Both are only wakeups: the next
     // tasks/get still provides the validated snapshot (and final result).
@@ -363,6 +357,10 @@ export class McpSession {
     }
     current.onerror = (error) => {
       if (this.disposed || current !== this.client || this.currentStatus.state !== 'connected') return
+      // A 403 insufficient_scope is an authorization challenge, not a lost
+      // connection: leave the live client alone so runRequest can start the
+      // scope step-up and retry the rejected operation on the same connection.
+      if (error instanceof InsufficientScopeError) return
       // HTTP transports report network and stream failures through onerror,
       // not necessarily onclose. Treat an established generation's transport
       // error as a lost connection and let requests/tasks resume on the next.
@@ -840,23 +838,57 @@ export class McpSession {
       timeout: SDK_TIMEOUT_DISABLED_MS,
     }
 
+    let retriedScopeStepUp = false
+    let retriedUrlElicitation = false
     try {
-      return await run(options)
-    } catch (error) {
-      if (signal.aborted) {
-        throw new Error(`mcp-client(${this.name}): ${description} was cancelled`, { cause: signal.reason })
+      for (;;) {
+        try {
+          return await run(options)
+        } catch (error) {
+          if (signal.aborted) {
+            throw new Error(`mcp-client(${this.name}): ${description} was cancelled`, { cause: signal.reason })
+          }
+          if (lifecycle.cancelledByUser) {
+            throw new Error(`mcp-client(${this.name}): ${description} was cancelled by the user`, { cause: error })
+          }
+          if (lifecycle.timedOut) {
+            throw new Error(`mcp-client(${this.name}): ${description} timed out after ${timeoutMs} ms`, { cause: error })
+          }
+
+          // 2026-07-28 (SEP-2350): a 403 insufficient_scope challenge may
+          // widen the scope set. Refresh cannot widen scopes, so run one
+          // interactive step-up authorization and retry the original
+          // operation after the fresh connection is established.
+          if (!retriedScopeStepUp && error instanceof InsufficientScopeError) {
+            retriedScopeStepUp = true
+            if (await this.stepUpInsufficientScope(error, active, combined)) continue
+          }
+
+          // 2025-11-25 legacy: -32042 carries the URL elicitations that must
+          // complete before the original request can be retried. Ask through
+          // the same elicitation UI, wait for the completion notification,
+          // then retry once.
+          if (!retriedUrlElicitation && error instanceof UrlElicitationRequiredError) {
+            retriedUrlElicitation = true
+            if (await this.answerUrlElicitationRequired(error, active, requestContext, combined)) continue
+          }
+
+          if (signal.aborted) {
+            throw new Error(`mcp-client(${this.name}): ${description} was cancelled`, { cause: signal.reason })
+          }
+          if (lifecycle.cancelledByUser) {
+            throw new Error(`mcp-client(${this.name}): ${description} was cancelled by the user`, { cause: error })
+          }
+          if (lifecycle.timedOut) {
+            throw new Error(`mcp-client(${this.name}): ${description} timed out after ${timeoutMs} ms`, { cause: error })
+          }
+          const text = this.safeText(error)
+          if (this.currentStatus.state === 'connected' && this.looksLikeConnectionFailure(error)) {
+            this.handleConnectionLoss(this.client, text)
+          }
+          throw new Error(`mcp-client(${this.name}): ${description} failed: ${text}`, { cause: error })
+        }
       }
-      if (lifecycle.cancelledByUser) {
-        throw new Error(`mcp-client(${this.name}): ${description} was cancelled by the user`, { cause: error })
-      }
-      if (lifecycle.timedOut) {
-        throw new Error(`mcp-client(${this.name}): ${description} timed out after ${timeoutMs} ms`, { cause: error })
-      }
-      const text = this.safeText(error)
-      if (this.currentStatus.state === 'connected' && this.looksLikeConnectionFailure(error)) {
-        this.handleConnectionLoss(this.client, text)
-      }
-      throw new Error(`mcp-client(${this.name}): ${description} failed: ${text}`, { cause: error })
     } finally {
       this.activeRequests.delete(active)
       // A URL-mode waiting panel uses the request lifetime as its stop
@@ -869,6 +901,140 @@ export class McpSession {
         this.elicitationCompletionWaiters.clear()
       }
     }
+  }
+
+  /**
+   * Handle a 2026-07-28 403 insufficient_scope challenge (SEP-2350). Add the
+   * challenged scopes to the requested scope union, run the interactive
+   * authorization (browser), wait for the reconnected client, and let the
+   * caller retry the original operation once on that fresh connection.
+   */
+  private async stepUpInsufficientScope(
+    error: InsufficientScopeError,
+    active: ActiveRequest,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const requiredScope = error.requiredScope?.trim()
+    if (requiredScope === undefined || requiredScope === '') return false
+    if (this.oauth === undefined || this.oauthServerUrl === undefined) return false
+    if (this.disposed || signal.aborted) return false
+    this.onWarning?.(
+      `mcp-client(${this.name}): server requires more OAuth scope (${requiredScope}); starting step-up authorization`,
+    )
+    const resumeTimeout = active.pauseTimeout()
+    try {
+      await this.oauth.addChallengeScope(this.oauthServerUrl, requiredScope)
+      if (!this.oauth.hasPendingAuthorization && !this.authorizationInProgress) {
+        await this.authorize()
+      }
+      return await this.waitForStepUpConnection(signal)
+    } catch (error) {
+      this.onWarning?.(`mcp-client(${this.name}): OAuth step-up authorization failed: ${this.safeText(error)}`)
+      return false
+    } finally {
+      resumeTimeout()
+    }
+  }
+
+  /** Wait until a step-up authorization yields a connected fresh generation. */
+  private waitForStepUpConnection(signal: AbortSignal): Promise<boolean> {
+    if (this.currentStatus.state === 'connected') return Promise.resolve(true)
+    if (this.disposed || this.currentStatus.state === 'failed') return Promise.resolve(false)
+    return new Promise<boolean>((resolve) => {
+      let settled = false
+      const finish = (value: boolean): void => {
+        if (settled) return
+        settled = true
+        this.connectionWaiters.delete(wake)
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      }
+      const wake = (connected: boolean): void => {
+        if (connected) finish(true)
+        else if (this.disposed || this.currentStatus.state === 'failed') finish(false)
+      }
+      const onAbort = (): void => finish(false)
+      this.connectionWaiters.add(wake)
+      signal.addEventListener('abort', onAbort, { once: true })
+      if (signal.aborted) onAbort()
+    })
+  }
+
+  /**
+   * Handle a 2025-11-25 URLElicitationRequiredError (-32042). The server
+   * returns URL-mode elicitations in the error data; after the user consents,
+   * wait for `notifications/elicitation/complete`, then retry the request once.
+   */
+  private async answerUrlElicitationRequired(
+    error: UrlElicitationRequiredError,
+    active: ActiveRequest,
+    requestContext: RequestContext | undefined,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    if (this.client.getProtocolEra() !== 'legacy' || this.elicit === undefined) return false
+    if (this.currentStatus.state !== 'connected') return false
+    const elicitations = error.elicitations
+    if (!Array.isArray(elicitations) || elicitations.length === 0) return false
+    if (elicitations.some(item => item.mode !== 'url' || typeof item.elicitationId !== 'string')) return false
+
+    const resumeTimeout = active.pauseTimeout()
+    const context: ElicitationContext = {
+      acceptedUrls: this.acceptedUrlElicitations,
+      waitForElicitationComplete: id => this.waitForElicitationComplete(id),
+      cancelRequest: () => active.cancel(),
+      requestSettled: active.settled,
+    }
+    try {
+      for (const params of elicitations) {
+        const result = await this.elicit(
+          { method: 'elicitation/create', params } as ElicitRequest,
+          signal,
+          requestContext,
+          context,
+        )
+        if (result.action !== 'accept') return false
+      }
+      await this.waitForUrlElicitationCompletions(
+        [...new Set(elicitations.map(item => item.elicitationId))],
+        signal,
+      )
+      return true
+    } catch (error) {
+      if (signal.aborted) return false
+      this.onWarning?.(
+        `mcp-client(${this.name}): URL elicitation required by the server did not complete: ${this.safeText(error)}`,
+      )
+      return false
+    } finally {
+      resumeTimeout()
+    }
+  }
+
+  /** Wait for 2025-11-25 completion notifications, bounded by the elicitation budget. */
+  private async waitForUrlElicitationCompletions(ids: string[], signal: AbortSignal): Promise<void> {
+    if (ids.length === 0) return
+    const done = Promise.all(ids.map(id => this.waitForElicitationComplete(id)))
+    await new Promise<void>((resolve, reject) => {
+      let settled = false
+      const cleanup = (): void => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', onAbort)
+      }
+      const finish = (fn: () => void): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        fn()
+      }
+      const onAbort = (): void => finish(() => reject(new Error('URL elicitation was cancelled')))
+      const timer = setTimeout(() => finish(() => reject(
+        new Error(`URL elicitation did not complete within ${this.config.elicitationTimeoutMs} ms`),
+      )), Math.min(2_147_483_647, this.config.elicitationTimeoutMs))
+      timer.unref?.()
+      signal.addEventListener('abort', onAbort, { once: true })
+      void done.then(() => finish(resolve), error => finish(() => reject(error)))
+      if (signal.aborted) onAbort()
+    })
   }
 
   /** Wait for the 2025 completion notification, including one already received. */
@@ -942,78 +1108,6 @@ export class McpSession {
       else if (found.id !== request.context.id) return undefined
     }
     return found
-  }
-
-  /** Standard-schema validator that accepts either a normal result or a 2026 task handle. */
-  private createTaskAwareResultSchema(schemaName: TaskCapableSchemaName): unknown {
-    const normal = specTypeSchemas[schemaName] as unknown as {
-      '~standard': { validate(value: unknown): { issues?: readonly unknown[]; value?: unknown } | Promise<{ issues?: readonly unknown[]; value?: unknown }> }
-    }
-    return {
-      '~standard': {
-        version: 1,
-        vendor: 'mcp-client-core',
-        validate: (value: unknown) => {
-          if (isTaskHandleResult(value)) {
-            return { value: { kind: 'task', task: { taskId: value.taskId, status: value.status } } }
-          }
-          const checked = normal['~standard'].validate(value)
-          if (checked instanceof Promise) throw new Error('unexpected async spec schema validation')
-          if (checked.issues !== undefined) return { issues: checked.issues }
-          return { value: { kind: 'result', value: checked.value } }
-        },
-      },
-    }
-  }
-
-  /**
-   * Install 2026 CreateTaskResult handling for every request method this
-   * plugin issues besides tools/call (which uses TasksClientExtension). Typed
-   * SDK methods still call `this.request`; overriding that one seam preserves
-   * their pagination and response-cache behavior.
-   */
-  private installTaskAwareRequestDispatch(): void {
-    const client = this.client as unknown as {
-      request: (...args: any[]) => Promise<any>
-      acceptResultType: (method: string, resultType: string) => unknown
-    }
-    for (const method of Object.keys(TASK_CAPABLE_REQUEST_SCHEMAS)) {
-      client.acceptResultType(method, 'task')
-    }
-    const original = client.request.bind(this.client)
-    client.request = (request: { method: string; params?: Record<string, unknown> }, schemaOrOptions?: unknown, maybeOptions?: unknown): Promise<unknown> => {
-      const schemaName = TASK_CAPABLE_REQUEST_SCHEMAS[request.method as TaskCapableMethod]
-      if (schemaName === undefined || isStandardSchemaLike(schemaOrOptions) || this.client.getProtocolEra() !== 'modern') {
-        return original(request, schemaOrOptions, maybeOptions)
-      }
-      return this.requestTaskAware(original, request, schemaName, schemaOrOptions)
-    }
-  }
-
-  /** Send one request with a task-aware schema, following any task it returns. */
-  private async requestTaskAware(
-    original: (...args: any[]) => Promise<any>,
-    request: { method: string; params?: Record<string, unknown> },
-    schemaName: TaskCapableSchemaName,
-    options: unknown,
-  ): Promise<unknown> {
-    const outcome = await original(
-      request,
-      this.createTaskAwareResultSchema(schemaName),
-      options,
-    ) as TaskAwareResult
-    if (outcome.kind === 'result') return outcome.value
-    const taskId = outcome.task.taskId
-    await this.persistTaskState(taskId, request.method, outcome.task.status)
-    const signal = (options as { signal?: AbortSignal } | undefined)?.signal ?? this.lifecycleAbort.signal
-    const result = await this.followTask(taskId, request.method, this.currentRequestContext(), signal)
-    const checked = (specTypeSchemas[schemaName] as unknown as {
-      '~standard': { validate(value: unknown): { issues?: readonly unknown[]; value?: unknown } }
-    })['~standard'].validate(result)
-    if (checked.issues !== undefined) {
-      throw new Error(`mcp-client(${this.name}): task ${taskId} completed with an invalid ${request.method} result`)
-    }
-    return checked.value
   }
 
   /**

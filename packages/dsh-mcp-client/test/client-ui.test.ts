@@ -404,6 +404,38 @@ describe('MCP server management client page', () => {
     }
   }, 30_000)
 
+  it('edits the OAuth client registration mode and CIMD metadata URL', async () => {
+    const h = await createHarness({
+      api: { transport: 'streamable-http', url: 'https://example.test/mcp', headers: {} },
+    })
+    try {
+      await TestRenderer.act(async () => { h.renderer.update(React.createElement(h.component, { view: 'page' })) })
+      await clickNamed(h.renderer, 'Edit')
+      await TestRenderer.act(async () => {
+        control(h.renderer, 'mcp-ui-oauth-enabled').props.onChange({ target: { checked: true } })
+      })
+      await TestRenderer.act(async () => {
+        control(h.renderer, 'mcp-ui-oauth-registration').props.onChange({ target: { value: 'cimd' } })
+      })
+      await clickNamed(h.renderer, 'Save changes')
+      expect(h.calls).toHaveLength(0)
+      await TestRenderer.act(async () => {
+        control(h.renderer, 'mcp-ui-oauth-registration').props.onChange({ target: { value: 'cimd' } })
+        control(h.renderer, 'mcp-ui-oauth-metadata').props.onChange({
+          target: { value: 'https://client.example.test/oauth/client-metadata.json' },
+        })
+      })
+      await clickNamed(h.renderer, 'Save changes')
+      await flush()
+      const api = (h.getServers() as Record<string, { oauth?: Record<string, unknown> }>).api!
+      expect(api.oauth?.clientRegistration).toBe('cimd')
+      expect(api.oauth?.clientMetadataUrl).toBe('https://client.example.test/oauth/client-metadata.json')
+    } finally {
+      await TestRenderer.act(async () => { h.renderer.unmount() })
+      h.restoreFetch()
+    }
+  }, 30_000)
+
   it('shows live status, lists tools, and sends reconnect and authorize actions for the right server', async () => {
     const h = await createHarness({
       demo: { transport: 'stdio', command: 'node', args: ['server.js'] },

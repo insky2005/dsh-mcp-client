@@ -59,7 +59,7 @@ dsh plugin --profile desktop add @insky2005/dsh-mcp-client
 
 凭据模板可用于 stdio 的 `command` / `args` / `env` / `cwd`，以及 HTTP 的 `url` / `headers`。凭据值通过 DSH credentials 解析，不会写回配置或状态文本。缺少凭据时 server 会显示明确错误，补齐凭据后自动重连。
 
-OAuth 的完整配置字段和行为见 [详细参考](docs/reference.md)。
+OAuth 的完整配置字段和行为（含 2026-07-28 的 Client ID Metadata Documents 和 `clientRegistration` 选择）见 [详细参考](docs/reference.md)。
 
 ## 可视化配置
 

@@ -4,7 +4,7 @@
  * Browser callbacks and secret storage are supplied through ports.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { auth, OAuthError, OAuthErrorCode, refreshAuthorization, } from '@modelcontextprotocol/client';
+import { auth, OAuthError, OAuthErrorCode, refreshAuthorization, validateClientMetadataUrl, } from '@modelcontextprotocol/client';
 import { z } from 'zod';
 export const OAUTH_CALLBACK_PREFIX = '/mcp/oauth/callback/';
 /** Stable key derived from server identity and configured endpoint; never from a secret. */
@@ -29,6 +29,10 @@ const OAuthRecordSchema = z.object({
     redirectUri: z.string(),
     configuredClientId: z.string().optional(),
     configuredScope: z.string().optional(),
+    configuredClientRegistration: z.string().optional(),
+    configuredClientMetadataUrl: z.string().optional(),
+    /** Scope union requested after a 403 insufficient_scope challenge (SEP-2350). */
+    stepUpScope: z.string().optional(),
     issuer: z.string().optional(),
     clientInformation: z.record(z.string(), z.unknown()).optional(),
     discoveryState: z.unknown().optional(),
@@ -36,6 +40,20 @@ const OAuthRecordSchema = z.object({
     tokens: TokenSchema.optional(),
     expiresAt: z.number().optional(),
 }).passthrough();
+/** Merge space-delimited OAuth scopes, keeping first-seen order and dropping blanks. */
+function unionScopes(...values) {
+    const merged = [];
+    const seen = new Set();
+    for (const value of values) {
+        for (const scope of (value ?? '').split(/\s+/)) {
+            if (scope === '' || seen.has(scope))
+                continue;
+            seen.add(scope);
+            merged.push(scope);
+        }
+    }
+    return merged.length === 0 ? undefined : merged.join(' ');
+}
 /** Require HTTPS, except loopback HTTP which is allowed for local development. */
 export function assertOAuthUrl(value) {
     const url = new URL(value);
@@ -60,6 +78,8 @@ export class McpOAuth {
     refreshChain = Promise.resolve();
     closed = false;
     secretSink;
+    /** Scope union widened by a 403 insufficient_scope challenge, if any. */
+    stepUpScope;
     clientName;
     constructor(serverName, rawUrl, config, credentials, broker, options = {}) {
         this.serverName = serverName;
@@ -69,6 +89,18 @@ export class McpOAuth {
             requestTimeoutMs: config.requestTimeoutMs ?? 10_000,
             authorizationTimeoutMs: config.authorizationTimeoutMs ?? 600_000,
         };
+        if (this.config.clientMetadataUrl !== undefined) {
+            try {
+                validateClientMetadataUrl(this.config.clientMetadataUrl);
+            }
+            catch (error) {
+                throw new Error(`${this.prefix()}: ${error instanceof Error ? error.message : String(error)}`);
+            }
+        }
+        if (this.config.clientId === undefined && this.config.clientRegistration === 'cimd'
+            && this.config.clientMetadataUrl === undefined) {
+            throw new Error(`${this.prefix()}: oauth.clientRegistration is "cimd" but oauth.clientMetadataUrl is not set`);
+        }
         this.credentials = credentials;
         this.key = oauthCredentialKey(serverName, rawUrl, options.credentialNamespace);
         this.callbackPath = options.callbackPath ?? oauthCallbackPath(this.key);
@@ -90,6 +122,17 @@ export class McpOAuth {
             this.secretSink?.(clientSecret);
     }
     prefix() { return `mcp-client(${this.serverName})`; }
+    registrationMode() {
+        return this.config.clientRegistration ?? 'auto';
+    }
+    /** The CIMD URL handed to the SDK, or undefined when this mode must not use it. */
+    cimdUrl() {
+        if (this.config.clientId !== undefined)
+            return undefined;
+        if (this.config.clientRegistration === 'dcr')
+            return undefined;
+        return this.config.clientMetadataUrl;
+    }
     usable(record, serverUrl) {
         // A host web server may use a fresh loopback port after a restart, so the
         // redirect URI is intentionally NOT part of token/record identity. Access
@@ -98,7 +141,9 @@ export class McpOAuth {
         if (record === undefined || record.serverUrl !== serverUrl)
             return undefined;
         if ((record.configuredClientId ?? '') !== (this.config.clientId ?? '')
-            || (record.configuredScope ?? '') !== (this.config.scope ?? ''))
+            || (record.configuredScope ?? '') !== (this.config.scope ?? '')
+            || (record.configuredClientRegistration ?? 'auto') !== this.registrationMode()
+            || (record.configuredClientMetadataUrl ?? '') !== (this.config.clientMetadataUrl ?? ''))
             return undefined;
         return record;
     }
@@ -111,9 +156,30 @@ export class McpOAuth {
         if (!parsed.success)
             return undefined;
         const record = this.usable(parsed.data, serverUrl);
-        if (record !== undefined)
+        if (record !== undefined) {
+            if (record.stepUpScope !== undefined)
+                this.stepUpScope = record.stepUpScope;
             this.rememberRecordSecrets(record);
+        }
         return record;
+    }
+    /** The scope to request next: the configured scope, widened after a challenge. */
+    requestedScope() {
+        return this.stepUpScope ?? this.config.scope;
+    }
+    /**
+     * Remember the scope set from a 403 insufficient_scope WWW-Authenticate
+     * challenge (SEP-2350). RFC 6749 section 6 does not let a refresh widen scope,
+     * so the caller must run an interactive authorization with this union.
+     */
+    async addChallengeScope(serverUrl, requiredScope) {
+        const record = await this.read(serverUrl);
+        const union = unionScopes(this.stepUpScope, this.config.scope, record?.tokens?.scope, requiredScope);
+        if (union === undefined)
+            return undefined;
+        this.stepUpScope = union;
+        await this.update(serverUrl, { stepUpScope: union });
+        return union;
     }
     async update(serverUrl, patch) {
         let result;
@@ -128,6 +194,8 @@ export class McpOAuth {
                     redirectUri: this.redirectUri,
                     ...this.config.clientId === undefined ? {} : { configuredClientId: this.config.clientId },
                     ...this.config.scope === undefined ? {} : { configuredScope: this.config.scope },
+                    configuredClientRegistration: this.registrationMode(),
+                    configuredClientMetadataUrl: this.config.clientMetadataUrl ?? '',
                 };
             result = { ...base, ...patch };
             return { kind: 'grant', payload: JSON.parse(JSON.stringify(result)) };
@@ -155,6 +223,7 @@ export class McpOAuth {
     async clearCredentials() {
         const prior = this.refreshChain.catch(() => undefined);
         const clear = prior.then(async () => {
+            this.stepUpScope = undefined;
             if (this.credentials.deleteRecord !== undefined) {
                 await this.credentials.deleteRecord(this.key);
                 return;
@@ -174,6 +243,7 @@ export class McpOAuth {
                 discoveryState: undefined,
                 resource: undefined,
                 issuer: undefined,
+                stepUpScope: undefined,
             });
         });
         this.refreshChain = clear.catch(() => undefined);
@@ -292,13 +362,14 @@ export class McpOAuth {
     provider(serverUrl, redirectUri, state, flow) {
         return {
             redirectUrl: redirectUri,
+            ...this.cimdUrl() === undefined ? {} : { clientMetadataUrl: this.cimdUrl() },
             clientMetadata: {
                 client_name: this.clientName,
                 redirect_uris: [redirectUri],
                 grant_types: ['authorization_code', 'refresh_token'],
                 response_types: ['code'],
                 token_endpoint_auth_method: 'none',
-                ...this.config.scope === undefined ? {} : { scope: this.config.scope },
+                ...this.requestedScope() === undefined ? {} : { scope: this.requestedScope() },
             },
             state: () => state,
             clientInformation: async () => {
@@ -332,6 +403,12 @@ export class McpOAuth {
                 return flow.codeVerifier;
             },
             saveDiscoveryState: async (discovery) => {
+                if (this.config.clientId === undefined && this.registrationMode() === 'cimd') {
+                    const metadata = discovery.authorizationServerMetadata;
+                    if (metadata?.client_id_metadata_document_supported !== true) {
+                        throw new Error(`${this.prefix()}: oauth.clientRegistration is "cimd" but the authorization server does not advertise client_id_metadata_document_supported`);
+                    }
+                }
                 await this.update(serverUrl, {
                     discoveryState: discovery,
                     ...discovery.authorizationServerMetadata?.issuer === undefined ? {} : { issuer: discovery.authorizationServerMetadata.issuer },
@@ -402,7 +479,7 @@ export class McpOAuth {
         const fetchFn = this.fetchFor(signal);
         const result = await auth(provider, {
             serverUrl,
-            ...this.config.scope === undefined ? {} : { scope: this.config.scope },
+            ...this.requestedScope() === undefined ? {} : { scope: this.requestedScope() },
             fetchFn,
         });
         if (result === 'AUTHORIZED') {
@@ -424,7 +501,7 @@ export class McpOAuth {
                     serverUrl,
                     authorizationCode: callback.code,
                     ...callback.iss === undefined ? {} : { iss: callback.iss },
-                    ...this.config.scope === undefined ? {} : { scope: this.config.scope },
+                    ...this.requestedScope() === undefined ? {} : { scope: this.requestedScope() },
                     fetchFn: this.fetchFor(combined),
                 });
                 if (authorized !== 'AUTHORIZED')

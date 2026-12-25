@@ -6,6 +6,14 @@
 
 ## 0.12.0 — 开发中
 
+### 修复
+
+- 2026-07-28 Tasks：只接受 `tools/call` 的 `CreateTaskResult`；其它方法返回 `resultType: "task"` 按规范判定为无效响应。
+- 2026-07-28 OAuth：处理 403 `insufficient_scope` step-up，按 challenge 扩大 scope 并交互授权，连接恢复后自动重试原请求一次。
+- 2025-11-25：处理 `URLElicitationRequiredError`（-32042），走 URL elicitation UI，等待 completion 通知后重试原请求一次。
+- 按协议世代声明 client capability：2026-07-28 modern 请求只保留 `extensions`，legacy 顶层 `tasks` 仅在 2025 initialize / legacy 连接发送。
+- OAuth 新增 `clientRegistration`（`auto` / `cimd` / `dcr`）与 `clientMetadataUrl` 配置，管理页可选注册方式并填写文档 URL。适配层负责传入并托管 HTTPS CIMD 文档；默认 `auto` 未配置 URL 时保持现有 DCR 行为。
+
 ### 发布工程
 
 - 新增 GitHub Actions CI 与发布流水线：稳定版使用 `latest`，预发布使用 `beta`，从 `main` 的定时/手动快照使用 `dev`。

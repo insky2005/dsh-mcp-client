@@ -1,6 +1,6 @@
 {
   "name": "@insky2005/mcp-client-core",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "Host-neutral, runnable MCP client core for embedding in Agent hosts",
   "type": "module",
   "license": "MIT",

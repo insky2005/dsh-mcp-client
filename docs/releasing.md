@@ -113,6 +113,6 @@ Trusted Publishing 要求 GitHub 仓库公开、runner 为 GitHub-hosted，且 n
 
 ## 当前基准
 
-- 已发布稳定版：core `0.1.0`、DSH `0.11.0`；`dev` 已发布过 `0.12.0-dev.20261225.1.1`。
-- `main` 的下一共享 target：`0.12.0`，尚未打 `v0.12.0` 或 `v0.12.0-beta.N` tag。
+- 已发布稳定版：core `0.12.0`、DSH `0.12.0`；`dev` 已发布过 `0.12.0-dev.20261228.4.1`。
+- `main` 的下一共享 target：`0.13.0`，尚未打 `v0.13.0` 或 `v0.13.0-beta.N` tag。
 - 本地 `npm pack`、本地 profile 的 `link:` 安装和 CI 的 dev 快照都不是正式稳定版。

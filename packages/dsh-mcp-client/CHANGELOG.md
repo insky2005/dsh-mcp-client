@@ -4,10 +4,12 @@
 
 > 0.9.0 起，原 `/mcp-*` 命令统一为 `/mcp-connector <subcommand>`；历史版本中的旧命令名保留当时的记录。
 
-## 0.12.0 — 开发中
+## 0.12.0 — 2026-12-29
 
 ### 修复
 
+- 适配 DSH `0.4.0-rc.1`：`engines.dsh` 改为 `^0.4.0-rc.1`，`@deepseek-ai/*` peer/dev 依赖同步到 `0.4.0-rc.1`，Cordis / schemastery 同步到 `^4.3.0` / `^3.21.0`。
+- 按 DSH 0.4.0 升级指南核对插件使用的 surface，未发现需要迁移的调用（`ctx.on` 选项、关联服务键、Client slot/CSS、LLM 类型声明等均未受影响）；已在 DSH `0.4.0-rc.1` 的隔离 profile 中验证可加载并连接 MCP server。
 - 2026-07-28 Tasks：只接受 `tools/call` 的 `CreateTaskResult`；其它方法返回 `resultType: "task"` 按规范判定为无效响应。
 - 2026-07-28 OAuth：处理 403 `insufficient_scope` step-up，按 challenge 扩大 scope 并交互授权，连接恢复后自动重试原请求一次。
 - 2025-11-25：处理 `URLElicitationRequiredError`（-32042），走 URL elicitation UI，等待 completion 通知后重试原请求一次。
